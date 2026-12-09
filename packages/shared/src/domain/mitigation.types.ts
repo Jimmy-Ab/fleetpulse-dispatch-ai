@@ -20,6 +20,13 @@ export interface PlannedToolAction {
   payload: Record<string, unknown>;
 }
 
+export interface PlannedStopAppointment {
+  stopId: string;
+  hubId: string;
+  bayId: string;
+  arrivalIso: string;
+}
+
 export interface MitigationOption {
   optionId: MitigationOptionId;
   strategyType: MitigationStrategyType;
@@ -43,6 +50,7 @@ export interface MitigationOption {
   relayVehicleId?: string;
   rendezvousPoint?: GeoPoint;
   plannedStopSequence?: string[];
+  plannedStopAppointments?: PlannedStopAppointment[];
   sagaSteps: PlannedToolAction[];
 }
 

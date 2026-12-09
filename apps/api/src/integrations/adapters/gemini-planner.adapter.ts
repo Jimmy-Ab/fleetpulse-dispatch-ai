@@ -55,6 +55,7 @@ export class GeminiPlannerAdapter implements MitigationPlannerPort {
               relayVehicleId: _relayVehicleId,
               coldStorageHub,
               relayCandidate,
+              resequenceBaySlots: _resequenceBaySlots,
               ...candidate
             }) => ({
               ...candidate,
@@ -76,6 +77,7 @@ export class GeminiPlannerAdapter implements MitigationPlannerPort {
                 handoverDurationMins: relayCandidate.handoverDurationMins,
                 estimatedCostUsd: relayCandidate.estimatedCostUsd,
               },
+              resequenceBaySlots: undefined,
             })),
           }),
         }],

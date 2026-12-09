@@ -53,6 +53,12 @@ export const MitigationOptionSchema = z.object({
   relayVehicleId: z.string().min(1).optional(),
   rendezvousPoint: GeoPointSchema.optional(),
   plannedStopSequence: z.array(z.string().min(1)).optional(),
+  plannedStopAppointments: z.array(z.object({
+    stopId: z.string().min(1),
+    hubId: z.string().min(1),
+    bayId: z.string().min(1),
+    arrivalIso: z.string().datetime(),
+  })).optional(),
   sagaSteps: z.array(
     z.object({
       stepOrder: z.number().int().positive(),

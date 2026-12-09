@@ -58,6 +58,51 @@ export class PolicyVerifierService {
 
     if (option.strategyType === 'BAY_SHIFT') {
       if (stop && option.targetHubId !== stop.hubId) notes.push('Bay shift must remain at the target stop hub.');
+    } else if (option.strategyType === 'BAY_SHIFT_RESEQUENCE') {
+      const candidateAppointments = candidate?.plannedStopAppointments ?? [];
+      const appointments = option.plannedStopAppointments ?? [];
+      const slots = candidate?.resequenceBaySlots ?? [];
+      const expectedStops = shipment.stops.filter((item) => item.status === 'PENDING');
+      const sequence = option.plannedStopSequence ?? [];
+      if (
+        !candidate?.plannedStopSequence ||
+        !option.plannedStopAppointments ||
+        sequence.length !== expectedStops.length ||
+        new Set(sequence).size !== expectedStops.length ||
+        sequence.some((stopId) => !expectedStops.some((item) => item.stopId === stopId)) ||
+        candidateAppointments.length !== sequence.length ||
+        appointments.length !== sequence.length ||
+        slots.length !== sequence.length ||
+        JSON.stringify(candidate.plannedStopSequence) !== JSON.stringify(sequence) ||
+        JSON.stringify(candidateAppointments) !== JSON.stringify(appointments)
+      ) {
+        notes.push('Resequence must include every pending stop with its verified appointment.');
+      } else {
+        appointments.forEach((appointment, index) => {
+          const plannedStop = expectedStops.find((item) => item.stopId === appointment.stopId);
+          const slot = slots[index];
+          const arrivalMs = Date.parse(appointment.arrivalIso);
+          if (
+            !plannedStop ||
+            appointment.stopId !== sequence[index] ||
+            appointment.hubId !== plannedStop.hubId ||
+            slot.hubId !== appointment.hubId ||
+            slot.bayId !== appointment.bayId ||
+            !slot.isAvailable ||
+            (plannedStop.requiresReefer && !slot.isReeferEquipped) ||
+            !Number.isFinite(arrivalMs) ||
+            arrivalMs < Date.parse(slot.windowStartIso) ||
+            arrivalMs >= Date.parse(slot.windowEndIso) ||
+            arrivalMs > Date.parse(plannedStop.windowEndIso)
+          ) notes.push(`Stop ${appointment.stopId} does not have a verified feasible appointment.`);
+        });
+      }
+      if (
+        candidate?.stopId !== option.targetStopId ||
+        option.targetStopId !== sequence[0] ||
+        candidate?.baySlot.bayId !== option.assignedBayId ||
+        candidate?.plannedStopAppointments?.[0]?.arrivalIso !== option.proposedEtaIso
+      ) notes.push('Resequence option target does not match its first planned appointment.');
     } else if (option.strategyType === 'COLD_STORAGE_CROSS_DOCK') {
       const hub = candidate?.coldStorageHub;
       if (

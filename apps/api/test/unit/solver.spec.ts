@@ -81,8 +81,9 @@ function fixture() {
     findColdStorageCrossDocks: () => Promise.resolve([]),
     queryStandbyFleetCandidates: () => Promise.resolve([]),
   } as ResourceDiscoveryPort;
+  const routing = { extractCorridorWaypoints: jest.fn() };
   const service = new SolverService(
-    config, calendar, planner, resourceDiscovery, new PolicyVerifierService(), stream,
+    config, calendar, planner, resourceDiscovery, routing, new PolicyVerifierService(), stream,
   );
   return { service, shipment, riskReport, calendar, planner, stream };
 }

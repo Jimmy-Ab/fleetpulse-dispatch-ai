@@ -48,7 +48,7 @@ export interface RouteStop {
   latePenaltyUsd: number;
   /** Optional measured loading/dwell duration; route re-sequencing is skipped without it. */
   serviceDurationMins?: number;
-  /** Measured drive time from the preceding stop, required to evaluate a stop-order change. */
+  /** Optional stored drive-time estimate from the preceding stop; live resequencing uses ROUTING_PORT. */
   estimatedTravelMinsFromPrevious?: number;
   status: StopStatus;
 }
@@ -63,6 +63,8 @@ export interface ShipmentRecord {
   workflowState: WorkflowState;
   driverId: string;
   vehicleId: string;
+  /** Latest known vehicle position used as the origin for measured route resequencing. */
+  currentLocation?: GeoPoint;
   /** Required before a relay candidate can be considered. */
   cargoVolumeM3?: number;
   /** Measured route duration from the rendezvous to the active delivery stop. */

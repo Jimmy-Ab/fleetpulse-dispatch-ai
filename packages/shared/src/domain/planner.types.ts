@@ -1,4 +1,4 @@
-import type { BaySlot, ColdStorageHub, MitigationStrategyType, RelayCandidate } from './mitigation.types';
+import type { BaySlot, ColdStorageHub, MitigationStrategyType, PlannedStopAppointment, RelayCandidate } from './mitigation.types';
 import type { GeoPoint } from './shipment.types';
 
 export interface MitigationCandidate {
@@ -21,6 +21,10 @@ export interface MitigationCandidate {
   rendezvousPoint?: GeoPoint;
   coldStorageHub?: ColdStorageHub;
   relayCandidate?: RelayCandidate;
+  plannedStopSequence?: string[];
+  plannedStopAppointments?: PlannedStopAppointment[];
+  /** Internal capacity evidence; excluded from LLM planner input. */
+  resequenceBaySlots?: BaySlot[];
   isReeferEquipped: boolean;
   requiresReefer: boolean;
   baySlot: BaySlot;

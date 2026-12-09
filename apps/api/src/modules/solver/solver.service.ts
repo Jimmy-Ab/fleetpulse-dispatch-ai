@@ -14,10 +14,12 @@ import {
   BAY_CAPACITY_PORT,
   MITIGATION_PLANNER_PORT,
   RESOURCE_DISCOVERY_PORT,
+  ROUTING_PORT,
 } from '../../integrations/integration-tokens';
 import type { BayCapacityPort } from '../../integrations/contracts/calendar.port';
 import type { MitigationPlannerPort } from '../../integrations/contracts/mitigation-planner.port';
 import type { ResourceDiscoveryPort } from '../../integrations/contracts/resource-discovery.port';
+import type { RoutingPort } from '../../integrations/contracts/routing.port';
 import { StreamService } from '../stream/stream.service';
 import { PolicyVerifierService } from './policy-verifier.service';
 
@@ -35,6 +37,7 @@ export class SolverService {
     @Inject(BAY_CAPACITY_PORT) private readonly bayCapacity: BayCapacityPort,
     @Inject(MITIGATION_PLANNER_PORT) private readonly planner: MitigationPlannerPort,
     @Inject(RESOURCE_DISCOVERY_PORT) private readonly resourceDiscovery: ResourceDiscoveryPort,
+    @Inject(ROUTING_PORT) private readonly routing: RoutingPort,
     private readonly policyVerifier: PolicyVerifierService,
     private readonly streamService: StreamService,
   ) {}
@@ -101,6 +104,8 @@ export class SolverService {
         }
       }
     }
+
+    candidates.push(...await this.buildResequenceCandidates(shipment, riskReport, stops));
 
     const corridor = corridorForDiscovery(shipment, riskReport);
     const targetStop = stops[0];
@@ -278,6 +283,8 @@ export class SolverService {
         reChillDurationMins: candidate.reChillDurationMins,
         relayVehicleId: candidate.relayVehicleId,
         rendezvousPoint: candidate.rendezvousPoint,
+        plannedStopSequence: candidate.plannedStopSequence,
+        plannedStopAppointments: candidate.plannedStopAppointments,
         sagaSteps: [],
       });
       const verification = this.policyVerifier.verifyOption(shipment, option, candidate);
@@ -294,6 +301,112 @@ export class SolverService {
     }
     this.emitDraft(shipment.shipmentId, options);
     return options;
+  }
+
+  private async buildResequenceCandidates(
+    shipment: ShipmentRecord,
+    riskReport: CorridorRiskReport,
+    stops: ShipmentRecord['stops'],
+  ): Promise<MitigationCandidate[]> {
+    const actionableStops = shipment.stops.filter((stop) => stop.status === 'PENDING' || stop.status === 'EN_ROUTE');
+    if (
+      stops.length < 2 ||
+      stops.length !== actionableStops.length ||
+      stops.some((stop) => stop.status !== 'PENDING') ||
+      !shipment.currentLocation ||
+      (shipment.coldChain.isColdChain && (!Number.isFinite(shipment.remainingRouteDurationMins) ||
+        (shipment.remainingRouteDurationMins ?? 0) <= 0))
+    ) return [];
+
+    const locations = [shipment.currentLocation, ...stops.map((stop) => stop.location)];
+    const durationByPair = new Map<string, number>();
+    try {
+      const requests: Array<Promise<void>> = [];
+      for (let from = 0; from < locations.length; from += 1) {
+        for (let to = 1; to < locations.length; to += 1) {
+          if (from === to) continue;
+          const origin = locations[from];
+          const destination = locations[to];
+          const fromKey = from === 0 ? 'ORIGIN' : stops[from - 1].stopId;
+          const toKey = stops[to - 1].stopId;
+          requests.push(this.routing.extractCorridorWaypoints(origin, destination, 2).then((route) => {
+            if (Number.isFinite(route.durationMins) && (route.durationMins ?? 0) >= 0) {
+              durationByPair.set(`${fromKey}|${toKey}`, route.durationMins!);
+            }
+          }));
+        }
+      }
+      await Promise.all(requests);
+    } catch {
+      return [];
+    }
+
+    const currentOrder = stops.slice().sort((a, b) => a.sequence - b.sequence).map((stop) => stop.stopId);
+    const permutations = stopPermutations(stops);
+    const now = Date.now();
+    const candidates: MitigationCandidate[] = [];
+    for (const order of permutations) {
+      if (order.map((stop) => stop.stopId).every((stopId, index) => stopId === currentOrder[index])) continue;
+      const departureMs = now + riskReport.projectedTotalDelayMins * 60_000;
+      let cursorMs = departureMs;
+      let previousKey = 'ORIGIN';
+      let feasible = true;
+      const appointments: NonNullable<MitigationCandidate['plannedStopAppointments']> = [];
+      const slots: NonNullable<MitigationCandidate['resequenceBaySlots']> = [];
+      for (const stop of order) {
+        const driveMins = durationByPair.get(`${previousKey}|${stop.stopId}`);
+        if (driveMins === undefined) { feasible = false; break; }
+        cursorMs += driveMins * 60_000;
+        const scheduledMs = Date.parse(stop.scheduledArrivalIso);
+        if (Number.isFinite(scheduledMs)) cursorMs = Math.max(cursorMs, scheduledMs);
+        const arrivalIso = new Date(cursorMs).toISOString();
+        const baySlots = await this.bayCapacity.checkBayCapacity(
+          stop.hubId, arrivalIso, stop.serviceDurationMins ?? DOCK_DURATION_MINS, stop.requiresReefer,
+        );
+        const slot = baySlots.find((item) => item.isAvailable && item.hubId === stop.hubId &&
+          (!stop.requiresReefer || item.isReeferEquipped) &&
+          Date.parse(arrivalIso) >= Date.parse(item.windowStartIso) &&
+          Date.parse(arrivalIso) < Date.parse(item.windowEndIso));
+        if (!slot) { feasible = false; break; }
+        appointments.push({ stopId: stop.stopId, hubId: stop.hubId, bayId: slot.bayId, arrivalIso });
+        slots.push(slot);
+        if (cursorMs > Date.parse(stop.windowEndIso)) { feasible = false; break; }
+        const serviceMins = stop.serviceDurationMins ?? DOCK_DURATION_MINS;
+        cursorMs += serviceMins * 60_000;
+        previousKey = stop.stopId;
+      }
+      if (!feasible || appointments.length !== stops.length) continue;
+      const elapsedMins = (cursorMs - departureMs) / 60_000;
+      const baselineRouteMins = shipment.remainingRouteDurationMins ?? elapsedMins;
+      const projectedExcursionMins = riskReport.projectedExcursionDeltaMins +
+        Math.max(0, elapsedMins - baselineRouteMins);
+      if (shipment.coldChain.isColdChain && projectedExcursionMins >= shipment.coldChain.remainingExcursionMins) continue;
+      const firstStop = order[0];
+      const firstAppointment = appointments[0];
+      const finalEta = Date.parse(appointments.at(-1)!.arrivalIso);
+      candidates.push({
+        candidateId: ['RESEQUENCE', ...order.map((stop) => stop.stopId), firstAppointment.bayId].join('|'),
+        strategyType: 'BAY_SHIFT_RESEQUENCE',
+        stopId: firstStop.stopId,
+        hubId: firstStop.hubId,
+        hubName: firstStop.hubName,
+        bayId: firstAppointment.bayId,
+        calendarId: slots[0].calendarId,
+        etaIso: firstAppointment.arrivalIso,
+        windowEndIso: firstStop.windowEndIso,
+        shiftMins: Math.max(0, Math.round((finalEta - Date.parse(firstStop.scheduledArrivalIso)) / 60_000)),
+        estimatedCostUsd: 0,
+        projectedExcursionMins,
+        estimatedDelayMins: Math.max(0, (finalEta - Date.parse(order[order.length - 1].scheduledArrivalIso)) / 60_000),
+        plannedStopSequence: order.map((stop) => stop.stopId),
+        plannedStopAppointments: appointments,
+        resequenceBaySlots: slots,
+        isReeferEquipped: slots[0].isReeferEquipped,
+        requiresReefer: firstStop.requiresReefer,
+        baySlot: slots[0],
+      });
+    }
+    return candidates;
   }
 
   private emitDraft(shipmentId: string, options: MitigationOption[]): void {
@@ -357,12 +470,16 @@ function optionTitle(candidate: MitigationCandidate): string {
   if (candidate.strategyType === 'FLEET_RELAY') {
     return `Relay with ${candidate.relayVehicleId} to ${candidate.hubName}`;
   }
+  if (candidate.strategyType === 'BAY_SHIFT_RESEQUENCE') {
+    return `Resequence ${candidate.plannedStopSequence?.join(' → ') ?? 'stops'} via measured route times`;
+  }
   return `${candidate.hubName}: ${candidate.bayId} at ${candidate.etaIso}`;
 }
 
 function selectCandidatesToRank(candidates: MitigationCandidate[]): MitigationCandidate[] {
   const groups = new Map<MitigationCandidate['strategyType'], MitigationCandidate[]>([
     ['BAY_SHIFT', []],
+    ['BAY_SHIFT_RESEQUENCE', []],
     ['COLD_STORAGE_CROSS_DOCK', []],
     ['FLEET_RELAY', []],
   ]);
@@ -376,6 +493,13 @@ function selectCandidatesToRank(candidates: MitigationCandidate[]): MitigationCa
     rankedSet.push(...candidates.filter((candidate) => !selected.has(candidate)).slice(0, MAX_CANDIDATES_TO_RANK - rankedSet.length));
   }
   return rankedSet;
+}
+
+function stopPermutations(stops: ShipmentRecord['stops']): ShipmentRecord['stops'][] {
+  if (stops.length <= 1) return [stops];
+  return stops.flatMap((stop, index) =>
+    stopPermutations([...stops.slice(0, index), ...stops.slice(index + 1)]).map((rest) => [stop, ...rest]),
+  );
 }
 
 function calculateSpoilageRiskPct(
