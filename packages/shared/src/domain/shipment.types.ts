@@ -63,11 +63,12 @@ export interface ShipmentRecord {
   workflowState: WorkflowState;
   driverId: string;
   vehicleId: string;
-  /** Latest known vehicle position used as the origin for measured route resequencing. */
+  /** Latest timestamped position reported by the vehicle telemetry feed. */
   currentLocation?: GeoPoint;
+  currentLocationObservedAtIso?: string;
   /** Required before a relay candidate can be considered. */
   cargoVolumeM3?: number;
-  /** Measured route duration from the rendezvous to the active delivery stop. */
+  /** Measured driving and service time from current location through remaining stops. */
   remainingRouteDurationMins?: number;
   waypoints: CorridorWaypoint[];
   coldChain: ColdChainProfile;
@@ -75,4 +76,17 @@ export interface ShipmentRecord {
   mitigationOptions: MitigationOption[];
   selectedOptionId?: string;
   updatedAtIso: string;
+}
+
+export const MAX_VEHICLE_POSITION_AGE_MINS = 15;
+
+export function isVehiclePositionFresh(
+  shipment: Pick<ShipmentRecord, 'currentLocation' | 'currentLocationObservedAtIso'>,
+  nowEpochMs = Date.now(),
+): boolean {
+  if (!shipment.currentLocation || !shipment.currentLocationObservedAtIso) return false;
+  const observedAtMs = Date.parse(shipment.currentLocationObservedAtIso);
+  return Number.isFinite(observedAtMs) &&
+    observedAtMs <= nowEpochMs + 60_000 &&
+    observedAtMs >= nowEpochMs - MAX_VEHICLE_POSITION_AGE_MINS * 60_000;
 }

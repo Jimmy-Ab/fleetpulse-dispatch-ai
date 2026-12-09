@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type {
   CorridorRiskReport,
   CorridorWaypoint,
@@ -6,10 +6,13 @@ import type {
   RiskLevel,
   ShipmentRecord,
   WaypointWeatherSample,
+  VehiclePositionUpdateDto,
 } from '@fleetpulse/shared';
 import { randomUUID } from 'node:crypto';
+import { isVehiclePositionFresh, MAX_VEHICLE_POSITION_AGE_MINS } from '@fleetpulse/shared';
 import { APP_CONFIG, type AppConfig } from '../../config/app.config';
 import { DomainException, ExternalIntegrationError } from '../../common/errors/domain.exception';
+import { SHIPMENT_REPOSITORY, type ShipmentRepository } from '../../common/persistence/shipment.repository';
 import { ROUTING_PORT, WEATHER_PORT } from '../../integrations/integration-tokens';
 import type { RoutingPort } from '../../integrations/contracts/routing.port';
 import type { WeatherPort } from '../../integrations/contracts/weather.port';
@@ -39,7 +42,97 @@ export class TelemetryService {
     @Inject(ROUTING_PORT) private readonly routingPort: RoutingPort,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly streamService: StreamService,
+    @Inject(SHIPMENT_REPOSITORY) private readonly shipmentRepository: ShipmentRepository,
   ) {}
+
+  async recordVehiclePosition(
+    shipmentId: string,
+    update: VehiclePositionUpdateDto,
+  ): Promise<ShipmentRecord> {
+    const observedAtMs = Date.parse(update.observedAtIso);
+    if (!Number.isFinite(observedAtMs) || observedAtMs > Date.now() + 60_000 ||
+      observedAtMs < Date.now() - MAX_VEHICLE_POSITION_AGE_MINS * 60_000) {
+      throw new BadRequestException('Vehicle position timestamp is invalid, stale, or in the future.');
+    }
+    const shipment = await this.shipmentRepository.findById(shipmentId);
+    if (!shipment) throw new NotFoundException(`Shipment ${shipmentId} not found`);
+    const previousObservedAtMs = Date.parse(shipment.currentLocationObservedAtIso ?? '');
+    if (Number.isFinite(previousObservedAtMs) && observedAtMs <= previousObservedAtMs) {
+      const isExactRetry = observedAtMs === previousObservedAtMs &&
+        shipment.currentLocation?.lat === update.location.lat &&
+        shipment.currentLocation?.lng === update.location.lng;
+      if (isExactRetry) return shipment;
+      throw new BadRequestException('Vehicle position update is stale.');
+    }
+
+    const remainingStops = shipment.stops
+      .filter((stop) => stop.status === 'PENDING' || stop.status === 'EN_ROUTE')
+      .sort((a, b) => a.sequence - b.sequence);
+    let remainingRouteDurationMins = remainingStops.length === 0 ? 0 : update.remainingRouteDurationMins;
+    let routeDurationAvailable = true;
+    if (remainingStops.length > 0 && remainingRouteDurationMins === 0) {
+      throw new BadRequestException('Remaining route duration must be positive while stops remain.');
+    }
+    if (remainingRouteDurationMins === undefined) {
+      try {
+        remainingRouteDurationMins = await this.estimateRemainingRouteDuration(update.location, remainingStops);
+      } catch {
+        routeDurationAvailable = false;
+      }
+    }
+
+    const updated: ShipmentRecord = {
+      ...shipment,
+      currentLocation: update.location,
+      currentLocationObservedAtIso: update.observedAtIso,
+    };
+    if (remainingRouteDurationMins === undefined) delete updated.remainingRouteDurationMins;
+    else updated.remainingRouteDurationMins = remainingRouteDurationMins;
+    const saved = await this.shipmentRepository.saveWithOptimisticLock(updated, shipment.version);
+
+    this.streamService.emit({
+      eventId: randomUUID(),
+      shipmentId,
+      type: 'VEHICLE_POSITION_UPDATED',
+      timestampIso: new Date().toISOString(),
+      payload: {
+        location: update.location,
+        observedAtIso: update.observedAtIso,
+        ...(remainingRouteDurationMins === undefined ? {} : { remainingRouteDurationMins }),
+      },
+    });
+    if (!routeDurationAvailable) {
+      this.streamService.emit({
+        eventId: randomUUID(),
+        shipmentId,
+        type: 'ERROR',
+        timestampIso: new Date().toISOString(),
+        payload: {
+          code: 'ROUTE_DURATION_UNAVAILABLE',
+          message: 'Vehicle position was saved, but route duration could not be refreshed. Planning will skip route-dependent options.',
+        },
+      });
+    }
+    return saved;
+  }
+
+  private async estimateRemainingRouteDuration(
+    currentLocation: GeoPoint,
+    stops: ShipmentRecord['stops'],
+  ): Promise<number> {
+    if (stops.length === 0) return 0;
+    let totalMins = 0;
+    let origin = currentLocation;
+    for (const stop of stops) {
+      const route = await this.routingPort.extractCorridorWaypoints(origin, stop.location, 2);
+      if (!Number.isFinite(route.durationMins) || (route.durationMins ?? 0) <= 0) {
+        throw new ExternalIntegrationError('Routing provider returned no valid remaining-route duration');
+      }
+      totalMins += route.durationMins! + (stop.serviceDurationMins ?? 60);
+      origin = stop.location;
+    }
+    return totalMins;
+  }
 
   async evaluateCorridorRisk(shipment: ShipmentRecord): Promise<CorridorRiskReport> {
     if (shipment.waypoints.length < 2) {
@@ -49,7 +142,11 @@ export class TelemetryService {
     }
 
     try {
-      const route = await this.resolveWaypoints(shipment.waypoints);
+      const hasFreshPosition = isVehiclePositionFresh(shipment);
+      const routeWaypoints = hasFreshPosition
+        ? [{ ...shipment.currentLocation!, label: 'Current location' }, ...shipment.waypoints.slice(1)]
+        : shipment.waypoints;
+      const route = await this.resolveWaypoints(routeWaypoints, hasFreshPosition);
       const weather = await Promise.all(
         route.waypoints.map((waypoint) => this.getCachedWeather(waypoint)),
       );
@@ -122,8 +219,9 @@ export class TelemetryService {
 
   private async resolveWaypoints(
     waypoints: CorridorWaypoint[],
+    refreshFromCurrentLocation = false,
   ): Promise<{ waypoints: CorridorWaypoint[]; durationMins: number }> {
-    if (this.config.telemetry.orsApiKey && waypoints.length < 3) {
+    if (this.config.telemetry.orsApiKey && (refreshFromCurrentLocation || waypoints.length < 3)) {
       const route = await this.getCachedRoute(
         waypoints[0],
         waypoints[waypoints.length - 1],

@@ -11,11 +11,13 @@ import {
 } from '@nestjs/common';
 import {
   ApproveMitigationRequestSchema,
+  VehiclePositionUpdateSchema,
   type ApproveMitigationRequestDto,
   type DashboardKpiSummary,
   type PlanMitigationResponseDto,
   type ShipmentRecord,
   type SimulateDisruptionRequestDto,
+  type VehiclePositionUpdateDto,
 } from '@fleetpulse/shared';
 import { ApiAuthGuard } from '../../common/guards/api-auth.guard';
 import { NotImplementedFeatureError, OptimisticLockConflictError } from '../../common/errors/domain.exception';
@@ -49,6 +51,16 @@ export class DispatchController {
       bayConflictsPrevented: 0,
       slaPreservationRatePct: 100,
     };
+  }
+
+  @Post(':id/telemetry')
+  @UseGuards(ApiAuthGuard)
+  recordVehiclePosition(
+    @Param('id') shipmentId: string,
+    @Body() body: VehiclePositionUpdateDto,
+  ): Promise<ShipmentRecord> {
+    const update = VehiclePositionUpdateSchema.parse(body);
+    return this.telemetryService.recordVehiclePosition(shipmentId, update);
   }
 
   @Post(':id/plan')

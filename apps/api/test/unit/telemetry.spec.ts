@@ -8,6 +8,7 @@ import { loadAppConfig } from '../../src/config/app.config';
 import type { RoutingPort } from '../../src/integrations/contracts/routing.port';
 import type { WeatherPort } from '../../src/integrations/contracts/weather.port';
 import { TelemetryService } from '../../src/modules/telemetry/telemetry.service';
+import { InMemoryShipmentRepository } from '../../src/common/persistence/in-memory.repositories';
 import type { StreamService } from '../../src/modules/stream/stream.service';
 
 describe('TelemetryService', () => {
@@ -52,6 +53,7 @@ describe('TelemetryService', () => {
         WEATHER_CACHE_TTL_MINUTES: '30',
       }),
       streamService,
+      {} as never,
     );
     const now = Date.now();
     const shipment = makeShipment({
@@ -94,6 +96,86 @@ describe('TelemetryService', () => {
     expect(emittedEvents[0].type).toBe('TELEMETRY_SCORED');
   });
 
+  it('stores fresh positions and refreshes remaining route duration through ORS', async () => {
+    const repository = new InMemoryShipmentRepository();
+    const now = Date.now();
+    const initial = await repository.saveWithOptimisticLock(makeShipment({
+      stops: [
+        {
+          stopId: 'STOP-1', sequence: 1, hubId: 'HUB-1', hubName: 'Hub One',
+          location: { lat: 9.1, lng: 38.8 },
+          scheduledArrivalIso: new Date(now + 60_000).toISOString(),
+          windowEndIso: new Date(now + 3_600_000).toISOString(),
+          requiresReefer: false, latePenaltyUsd: 50, serviceDurationMins: 15, status: 'PENDING',
+        },
+        {
+          stopId: 'STOP-2', sequence: 2, hubId: 'HUB-2', hubName: 'Hub Two',
+          location: { lat: 9.2, lng: 38.9 },
+          scheduledArrivalIso: new Date(now + 7_200_000).toISOString(),
+          windowEndIso: new Date(now + 10_800_000).toISOString(),
+          requiresReefer: false, latePenaltyUsd: 50, serviceDurationMins: 30, status: 'PENDING',
+        },
+      ],
+    }), 0);
+    const extractCorridorWaypoints = jest.fn()
+      .mockResolvedValueOnce({ polyline: '', waypoints: [], durationMins: 30 })
+      .mockResolvedValueOnce({ polyline: '', waypoints: [], durationMins: 40 });
+    const events: Array<{ type: string; payload: unknown }> = [];
+    const service = new TelemetryService(
+      { sampleWaypointWeather: jest.fn() },
+      { extractCorridorWaypoints },
+      loadAppConfig({ NODE_ENV: 'test', OPENROUTESERVICE_API_KEY: 'test-ors-key' }),
+      { emit: (event: { type: string; payload: unknown }) => events.push(event) } as unknown as StreamService,
+      repository,
+    );
+    const observedAtIso = new Date(now - 1_000).toISOString();
+    const updated = await service.recordVehiclePosition(initial.shipmentId, {
+      location: { lat: 9.0, lng: 38.7 },
+      observedAtIso,
+    });
+
+    expect(updated.currentLocation).toEqual({ lat: 9.0, lng: 38.7 });
+    expect(updated.currentLocationObservedAtIso).toBe(observedAtIso);
+    expect(updated.remainingRouteDurationMins).toBe(115);
+    expect(updated.waypoints[0]).toEqual({ lat: 8.9, lng: 38.7, label: 'Origin' });
+    expect(extractCorridorWaypoints).toHaveBeenCalledTimes(2);
+    expect(events.map((event) => event.type)).toContain('VEHICLE_POSITION_UPDATED');
+    await expect(service.recordVehiclePosition(initial.shipmentId, {
+      location: { lat: 9.0, lng: 38.7 },
+      observedAtIso: new Date(now - 5_000).toISOString(),
+    })).rejects.toThrow('stale');
+  });
+
+  it('stores position when routing is unavailable and clears an old route duration', async () => {
+    const repository = new InMemoryShipmentRepository();
+    const initial = await repository.saveWithOptimisticLock(makeShipment({
+      remainingRouteDurationMins: 80,
+      stops: [{
+        stopId: 'STOP-1', sequence: 1, hubId: 'HUB-1', hubName: 'Hub One',
+        location: { lat: 9.2, lng: 38.9 },
+        scheduledArrivalIso: new Date().toISOString(),
+        windowEndIso: new Date(Date.now() + 60 * 60_000).toISOString(),
+        requiresReefer: false, latePenaltyUsd: 0, status: 'PENDING',
+      }],
+    }), 0);
+    const events: Array<{ type: string; payload: unknown }> = [];
+    const service = new TelemetryService(
+      { sampleWaypointWeather: jest.fn() },
+      { extractCorridorWaypoints: jest.fn().mockRejectedValue(new Error('route provider unavailable')) },
+      loadAppConfig({ NODE_ENV: 'test' }),
+      { emit: (event: { type: string; payload: unknown }) => events.push(event) } as unknown as StreamService,
+      repository,
+    );
+    const updated = await service.recordVehiclePosition(initial.shipmentId, {
+      location: { lat: 9.1, lng: 38.9 },
+      observedAtIso: new Date(Date.now() - 1_000).toISOString(),
+    });
+
+    expect(updated.currentLocation).toEqual({ lat: 9.1, lng: 38.9 });
+    expect(updated.remainingRouteDurationMins).toBeUndefined();
+    expect(events.map((event) => event.type)).toEqual(['VEHICLE_POSITION_UPDATED', 'ERROR']);
+  });
+
   it('keeps low-risk ambient shipments out of the mitigation path', async () => {
     const waypoints: CorridorWaypoint[] = [
       { lat: 8.9, lng: 38.7, label: 'Origin' },
@@ -120,6 +202,7 @@ describe('TelemetryService', () => {
       routingPort,
       loadAppConfig({ NODE_ENV: 'test', WEATHER_CACHE_TTL_MINUTES: '30' }),
       { emit: jest.fn() } as unknown as StreamService,
+      {} as never,
     );
 
     const report = await service.evaluateCorridorRisk(makeShipment({ waypoints }));

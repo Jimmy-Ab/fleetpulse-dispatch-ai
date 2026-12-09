@@ -85,7 +85,35 @@ function fixture() {
   const service = new SolverService(
     config, calendar, planner, resourceDiscovery, routing, new PolicyVerifierService(), stream,
   );
-  return { service, shipment, riskReport, calendar, planner, stream };
+  return { service, shipment, riskReport, calendar, planner, stream, routing };
+}
+
+function configureTwoStopScenario(state: ReturnType<typeof fixture>): void {
+  const now = Date.now();
+  state.shipment.currentLocation = { lat: 8.54, lng: 39.27 };
+  state.shipment.currentLocationObservedAtIso = new Date(now - 1_000).toISOString();
+  state.shipment.remainingRouteDurationMins = 100;
+  Object.assign(state.shipment.stops[0], {
+    stopId: 'STOP-1', sequence: 1, hubId: 'HUB-1', hubName: 'Hub One',
+    location: { lat: 8.98, lng: 38.79 }, serviceDurationMins: 20,
+    scheduledArrivalIso: new Date(now + 60 * 60_000).toISOString(),
+    windowEndIso: new Date(now + 5 * 60 * 60_000).toISOString(),
+  });
+  state.shipment.stops.push({
+    stopId: 'STOP-2', sequence: 2, hubId: 'HUB-2', hubName: 'Hub Two',
+    location: { lat: 8.65, lng: 39.12 }, serviceDurationMins: 20,
+    scheduledArrivalIso: new Date(now + 60 * 60_000).toISOString(),
+    windowEndIso: new Date(now + 5 * 60 * 60_000).toISOString(),
+    requiresReefer: true, latePenaltyUsd: 500, status: 'PENDING',
+  });
+  state.routing.extractCorridorWaypoints.mockImplementation((origin, destination) => {
+    let durationMins = 20;
+    if (origin.lng === 39.27 && destination.lng === 38.79) durationMins = 130;
+    if (origin.lng === 39.27 && destination.lng === 39.12) durationMins = 60;
+    if (origin.lng === 38.79 && destination.lng === 39.12) durationMins = 75;
+    if (origin.lng === 39.12 && destination.lng === 38.79) durationMins = 75;
+    return Promise.resolve({ polyline: '', waypoints: [], durationMins });
+  });
 }
 
 describe('SolverService', () => {
@@ -108,6 +136,63 @@ describe('SolverService', () => {
     expect(options.every((option) => option.assignedBayId === 'BAY-2')).toBe(true);
     expect(options.every((option) => option.strategyType === 'BAY_SHIFT')).toBe(true);
     expect((stream.emit as jest.Mock).mock.calls.length).toBeGreaterThan(0);
+  });
+
+  it('resequences stops using measured travel times when every bay and delivery window is feasible', async () => {
+    const state = fixture();
+    configureTwoStopScenario(state);
+    state.planner.rankCandidates.mockImplementation((_shipment, _risk, candidates) => Promise.resolve({
+      rankedCandidateIds: [candidates.find((candidate) => candidate.strategyType === 'BAY_SHIFT_RESEQUENCE')?.candidateId ?? 'missing'],
+    }));
+
+    const options = await state.service.generateMitigationOptions(state.shipment, state.riskReport);
+
+    expect(options).toHaveLength(1);
+    expect(options[0].strategyType).toBe('BAY_SHIFT_RESEQUENCE');
+    expect(options[0].plannedStopSequence).toEqual(['STOP-2', 'STOP-1']);
+    expect(options[0].plannedStopAppointments).toHaveLength(2);
+    expect(options[0].verifierPassed).toBe(true);
+    expect(state.routing.extractCorridorWaypoints).toHaveBeenCalledTimes(4);
+  });
+
+  it('does not resequence when any required stop bay is unavailable', async () => {
+    const state = fixture();
+    configureTwoStopScenario(state);
+    state.calendar.checkBayCapacity.mockImplementation((hubId, windowStartIso, durationMins) => Promise.resolve(
+      hubId === 'HUB-2' ? [] : [{
+        hubId, bayId: 'BAY-2', calendarId: `calendar-${hubId}`, isReeferEquipped: true,
+        windowStartIso, windowEndIso: new Date(Date.parse(windowStartIso) + durationMins * 60_000).toISOString(),
+        isAvailable: true,
+      }],
+    ));
+
+    await state.service.generateMitigationOptions(state.shipment, state.riskReport);
+
+    const candidates = state.planner.rankCandidates.mock.calls[0]?.[2] ?? [];
+    expect(candidates.some((candidate) => candidate.strategyType === 'BAY_SHIFT_RESEQUENCE')).toBe(false);
+  });
+
+  it('does not resequence when a changed order breaches any delivery window', async () => {
+    const state = fixture();
+    configureTwoStopScenario(state);
+    state.shipment.stops[1].windowEndIso = new Date(Date.now() + 30 * 60_000).toISOString();
+
+    await state.service.generateMitigationOptions(state.shipment, state.riskReport);
+
+    const candidates = state.planner.rankCandidates.mock.calls[0]?.[2] ?? [];
+    expect(candidates.some((candidate) => candidate.strategyType === 'BAY_SHIFT_RESEQUENCE')).toBe(false);
+  });
+
+  it('does not resequence when the changed route exceeds the remaining cold-chain buffer', async () => {
+    const state = fixture();
+    configureTwoStopScenario(state);
+    state.shipment.remainingRouteDurationMins = 30;
+    state.riskReport.projectedExcursionDeltaMins = 90;
+
+    await state.service.generateMitigationOptions(state.shipment, state.riskReport);
+
+    const candidates = state.planner.rankCandidates.mock.calls[0]?.[2] ?? [];
+    expect(candidates.some((candidate) => candidate.strategyType === 'BAY_SHIFT_RESEQUENCE')).toBe(false);
   });
 
   it('does not propose a bay shift when the cold-chain buffer is already exhausted', async () => {

@@ -6,6 +6,7 @@ export type StreamEventType =
   | 'HEARTBEAT'
   | 'FSM_TRANSITION'
   | 'TELEMETRY_SCORED'
+  | 'VEHICLE_POSITION_UPDATED'
   | 'PLANNER_OPTIONS_DRAFTED'
   | 'POLICY_VERIFIER_RESULT'
   | 'SAGA_STEP_UPDATE'
@@ -28,6 +29,11 @@ export type StreamEvent =
       { fromState: WorkflowState; toState: WorkflowState; reason: string }
     >
   | StreamEventBase<'TELEMETRY_SCORED', CorridorRiskReport>
+  | StreamEventBase<'VEHICLE_POSITION_UPDATED', {
+      location: { lat: number; lng: number };
+      observedAtIso: string;
+      remainingRouteDurationMins?: number;
+    }>
   | StreamEventBase<'PLANNER_OPTIONS_DRAFTED', { options: MitigationOption[] }>
   | StreamEventBase<
       'POLICY_VERIFIER_RESULT',

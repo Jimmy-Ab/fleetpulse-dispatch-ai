@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { MitigationCandidate, MitigationOption, ShipmentRecord } from '@fleetpulse/shared';
+import { isVehiclePositionFresh, type MitigationCandidate, type MitigationOption, type ShipmentRecord } from '@fleetpulse/shared';
 
 export interface PolicyVerificationResult {
   passed: boolean;
@@ -65,6 +65,7 @@ export class PolicyVerifierService {
       const expectedStops = shipment.stops.filter((item) => item.status === 'PENDING');
       const sequence = option.plannedStopSequence ?? [];
       if (
+        !isVehiclePositionFresh(shipment) ||
         !candidate?.plannedStopSequence ||
         !option.plannedStopAppointments ||
         sequence.length !== expectedStops.length ||
@@ -106,6 +107,7 @@ export class PolicyVerifierService {
     } else if (option.strategyType === 'COLD_STORAGE_CROSS_DOCK') {
       const hub = candidate?.coldStorageHub;
       if (
+        !isVehiclePositionFresh(shipment) ||
         !hub ||
         !hub.isAvailable ||
         hub.availableReeferBays <= 0 ||
@@ -127,6 +129,7 @@ export class PolicyVerifierService {
     } else if (option.strategyType === 'FLEET_RELAY') {
       const relay = candidate?.relayCandidate;
       if (
+        !isVehiclePositionFresh(shipment) ||
         !relay ||
         !relay.isAvailable ||
         relay.vehicleId !== option.relayVehicleId ||

@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import {
   MitigationOptionSchema,
+  isVehiclePositionFresh,
   type CorridorRiskReport,
   type MitigationCandidate,
   type MitigationOption,
@@ -112,6 +113,7 @@ export class SolverService {
     const remainingRouteMins = shipment.remainingRouteDurationMins;
     if (
       shipment.coldChain.isColdChain &&
+      isVehiclePositionFresh(shipment) &&
       corridor.length >= 2 &&
       Number.isFinite(remainingRouteMins) &&
       (remainingRouteMins ?? 0) > 0
@@ -177,6 +179,7 @@ export class SolverService {
     }
 
     if (
+      isVehiclePositionFresh(shipment) &&
       shipment.cargoVolumeM3 !== undefined &&
       shipment.cargoVolumeM3 > 0 &&
       Number.isFinite(remainingRouteMins) &&
@@ -313,12 +316,12 @@ export class SolverService {
       stops.length < 2 ||
       stops.length !== actionableStops.length ||
       stops.some((stop) => stop.status !== 'PENDING') ||
-      !shipment.currentLocation ||
+      !isVehiclePositionFresh(shipment) ||
       (shipment.coldChain.isColdChain && (!Number.isFinite(shipment.remainingRouteDurationMins) ||
         (shipment.remainingRouteDurationMins ?? 0) <= 0))
     ) return [];
 
-    const locations = [shipment.currentLocation, ...stops.map((stop) => stop.location)];
+    const locations = [shipment.currentLocation!, ...stops.map((stop) => stop.location)];
     const durationByPair = new Map<string, number>();
     try {
       const requests: Array<Promise<void>> = [];
