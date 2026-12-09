@@ -1,0 +1,100 @@
+import { Injectable } from '@nestjs/common';
+import {
+  ColdStorageHubCatalogRecordSchema,
+  RelayCandidateCatalogRecordSchema,
+  type ColdStorageHub,
+  type CorridorWaypoint,
+  type GeoPoint,
+  type RelayCandidate,
+} from '@fleetpulse/shared';
+import { ExternalIntegrationError } from '../../common/errors/domain.exception';
+import { FirestoreProvider } from '../../common/persistence/firestore.provider';
+import type { ResourceDiscoveryPort } from '../contracts/resource-discovery.port';
+
+@Injectable()
+export class FirestoreResourceCatalogAdapter implements ResourceDiscoveryPort {
+  constructor(private readonly firestoreProvider: FirestoreProvider) {}
+
+  async findColdStorageCrossDocks(
+    corridorWaypoints: CorridorWaypoint[],
+    maxDetourKm: number,
+  ): Promise<ColdStorageHub[]> {
+    if (corridorWaypoints.length < 2 || !Number.isFinite(maxDetourKm) || maxDetourKm < 0) {
+      throw new ExternalIntegrationError('Cold-storage discovery requires a valid corridor and detour limit');
+    }
+    const db = this.firestoreProvider.getClient();
+    if (!db) return [];
+    const snapshot = await db.collection('cold_storage_hubs')
+      .where('isAvailable', '==', true)
+      .limit(100)
+      .get();
+    const hubs: ColdStorageHub[] = [];
+    for (const document of snapshot.docs) {
+      const parsed = ColdStorageHubCatalogRecordSchema.safeParse({
+        ...document.data(),
+        hubId: document.id,
+        isAvailable: true,
+      });
+      if (!parsed.success || parsed.data.availableReeferBays <= 0) continue;
+      const detourKm = roundToTenth(2 * distanceToPolylineKm(parsed.data.location, corridorWaypoints));
+      if (detourKm > maxDetourKm) continue;
+      hubs.push({ ...parsed.data, detourKm });
+    }
+    return hubs.sort((a, b) => a.detourKm - b.detourKm);
+  }
+
+  async queryStandbyFleetCandidates(
+    _incidentPoint: GeoPoint,
+    requiredVolumeM3: number,
+    requiresReefer: boolean,
+  ): Promise<RelayCandidate[]> {
+    if (!Number.isFinite(requiredVolumeM3) || requiredVolumeM3 <= 0) return [];
+    const db = this.firestoreProvider.getClient();
+    if (!db) return [];
+    const snapshot = await db.collection('relay_candidates')
+      .where('isAvailable', '==', true)
+      .limit(100)
+      .get();
+    const candidates: RelayCandidate[] = [];
+    for (const document of snapshot.docs) {
+      const parsed = RelayCandidateCatalogRecordSchema.safeParse({
+        ...document.data(),
+        vehicleId: document.id,
+        isAvailable: true,
+      });
+      if (!parsed.success) continue;
+      if (parsed.data.availableVolumeM3 < requiredVolumeM3) continue;
+      if (requiresReefer && !parsed.data.isReeferEquipped) continue;
+      candidates.push(parsed.data);
+    }
+    return candidates.sort((a, b) =>
+      Date.parse(a.estimatedRendezvousEtaIso) - Date.parse(b.estimatedRendezvousEtaIso),
+    );
+  }
+}
+
+function distanceToPolylineKm(point: GeoPoint, route: GeoPoint[]): number {
+  const latitudeScale = 111.32;
+  const longitudeScale = 111.32 * Math.cos((point.lat * Math.PI) / 180);
+  let closestKm = Number.POSITIVE_INFINITY;
+  for (let index = 0; index < route.length - 1; index += 1) {
+    const from = route[index];
+    const to = route[index + 1];
+    const px = (point.lng - from.lng) * longitudeScale;
+    const py = (point.lat - from.lat) * latitudeScale;
+    const dx = (to.lng - from.lng) * longitudeScale;
+    const dy = (to.lat - from.lat) * latitudeScale;
+    const segmentLengthSquared = dx * dx + dy * dy;
+    const projection = segmentLengthSquared === 0
+      ? 0
+      : Math.max(0, Math.min(1, (px * dx + py * dy) / segmentLengthSquared));
+    const xDistance = px - projection * dx;
+    const yDistance = py - projection * dy;
+    closestKm = Math.min(closestKm, Math.hypot(xDistance, yDistance));
+  }
+  return closestKm;
+}
+
+function roundToTenth(value: number): number {
+  return Math.round(value * 10) / 10;
+}

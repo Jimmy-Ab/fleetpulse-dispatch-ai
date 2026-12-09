@@ -54,22 +54,24 @@ export class TelemetryService {
         route.waypoints.map((waypoint) => this.getCachedWeather(waypoint)),
       );
       const segmentTravelMins = route.durationMins / route.waypoints.length;
-      const waypointSamples = weather.map((sample) => ({
-        ...sample,
-        segmentDelayMins: estimateSegmentDelayMins(sample, segmentTravelMins),
-      }));
+      const waypointSamples = weather.map((sample) => {
+        const segmentDelayMins = estimateSegmentDelayMins(sample, segmentTravelMins);
+        const degreesAboveBand = Math.max(0, sample.ambientTempC - shipment.coldChain.maxTempC);
+        const thermalMultiplier = 1 + Math.min(1, degreesAboveBand / HOT_EXCURSION_SCALE_C);
+        return {
+          ...sample,
+          segmentDelayMins,
+          segmentExcursionDeltaMins: shipment.coldChain.isColdChain
+            ? Math.ceil(segmentDelayMins * thermalMultiplier)
+            : 0,
+        };
+      });
       const projectedTotalDelayMins = waypointSamples.reduce(
         (total, sample) => total + sample.segmentDelayMins,
         0,
       );
       const projectedExcursionDeltaMins = shipment.coldChain.isColdChain
-        ? Math.ceil(
-            waypointSamples.reduce((total, sample) => {
-              const degreesAboveBand = Math.max(0, sample.ambientTempC - shipment.coldChain.maxTempC);
-              const thermalMultiplier = 1 + Math.min(1, degreesAboveBand / HOT_EXCURSION_SCALE_C);
-              return total + sample.segmentDelayMins * thermalMultiplier;
-            }, 0),
-          )
+        ? waypointSamples.reduce((total, sample) => total + sample.segmentExcursionDeltaMins, 0)
         : 0;
       const projectedSlaPenaltyUsd = estimateSlaPenaltyUsd(
         shipment,

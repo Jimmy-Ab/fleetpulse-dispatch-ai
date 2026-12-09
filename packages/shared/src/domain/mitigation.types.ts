@@ -38,6 +38,11 @@ export interface MitigationOption {
   projectedExcursionMins?: number;
   /** Delay from the currently projected arrival. */
   estimatedDelayMins?: number;
+  crossDockArrivalIso?: string;
+  reChillDurationMins?: number;
+  relayVehicleId?: string;
+  rendezvousPoint?: GeoPoint;
+  plannedStopSequence?: string[];
   sagaSteps: PlannedToolAction[];
 }
 
@@ -50,6 +55,7 @@ export interface WaypointWeatherSample {
   windSpeedKph: number;
   ambientTempC: number;
   segmentDelayMins: number;
+  segmentExcursionDeltaMins: number;
   conditionSummary: string;
 }
 
@@ -84,6 +90,8 @@ export interface ColdStorageHub {
   availableReeferBays: number;
   minTempC: number;
   maxTempC: number;
+  reChillDurationMins: number;
+  isAvailable: boolean;
 }
 
 export interface RelayCandidate {
@@ -95,4 +103,7 @@ export interface RelayCandidate {
   remainingHosMins: number;
   estimatedRendezvousEtaIso: string;
   suggestedRendezvousPoint: GeoPoint;
+  handoverDurationMins: number;
+  estimatedCostUsd: number;
+  isAvailable: boolean;
 }

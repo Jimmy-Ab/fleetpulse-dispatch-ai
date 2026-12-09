@@ -19,6 +19,7 @@ function baseConfig(): AppConfig {
     firestore: { mode: 'memory', projectId: 'test-project' },
     ai: { geminiApiKey: 'test-gemini-key', geminiModel: 'gemini-2.5-flash' },
     telemetry: { weatherCacheTtlMinutes: 30 },
+    solver: { crossDockMaxDetourKm: 50 },
     calendar: {
       enabled: true,
       bayCalendarMap: {
@@ -72,6 +73,10 @@ const candidate: MitigationCandidate = {
   etaIso: '2026-12-09T01:00:00.000Z',
   windowEndIso: '2026-12-09T02:00:00.000Z',
   shiftMins: 0,
+  strategyType: 'BAY_SHIFT',
+  estimatedCostUsd: 0,
+  projectedExcursionMins: 30,
+  estimatedDelayMins: 45,
   isReeferEquipped: true,
   requiresReefer: true,
   baySlot: {

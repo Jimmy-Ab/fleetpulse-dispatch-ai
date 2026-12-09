@@ -26,6 +26,7 @@ describe('TelemetryService', () => {
           windSpeedKph: 80,
           ambientTempC: 35,
           segmentDelayMins: 0,
+          segmentExcursionDeltaMins: 0,
           conditionSummary: 'heavy rain',
         }),
     );
@@ -107,6 +108,7 @@ describe('TelemetryService', () => {
           windSpeedKph: 5,
           ambientTempC: 24,
           segmentDelayMins: 0,
+          segmentExcursionDeltaMins: 0,
           conditionSummary: 'clear sky',
         }),
     );

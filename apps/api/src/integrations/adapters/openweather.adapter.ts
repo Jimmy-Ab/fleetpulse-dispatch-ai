@@ -68,6 +68,7 @@ export class OpenWeatherAdapter implements WeatherPort {
       windSpeedKph,
       precipitationMmPerHr,
       segmentDelayMins: 0,
+      segmentExcursionDeltaMins: 0,
       conditionSummary:
         typeof conditionSummary === 'string' && conditionSummary.trim()
           ? conditionSummary

@@ -1,52 +1,110 @@
 import { Injectable } from '@nestjs/common';
-import type { BaySlot, MitigationOption, ShipmentRecord } from '@fleetpulse/shared';
+import type { MitigationCandidate, MitigationOption, ShipmentRecord } from '@fleetpulse/shared';
 
 export interface PolicyVerificationResult {
   passed: boolean;
   notes: string[];
 }
 
-/**
- * Deterministic rule-based Policy & Constraint Verifier (Section 3.1).
- * It verifies server-side bay capacity, appointment windows, reefer requirements,
- * SLA claims, and cold-chain thermal budgets before a plan can be shown for approval.
- */
 @Injectable()
 export class PolicyVerifierService {
   verifyOption(
     shipment: ShipmentRecord,
     option: MitigationOption,
-    baySlot?: BaySlot,
+    candidate?: MitigationCandidate,
   ): PolicyVerificationResult {
     const notes: string[] = [];
-    const stop = shipment.stops.find((candidate) => candidate.stopId === option.targetStopId);
+    const stop = shipment.stops.find((item) => item.stopId === option.targetStopId);
     if (!stop || (stop.status !== 'PENDING' && stop.status !== 'EN_ROUTE')) {
       notes.push('Target stop is missing or no longer actionable.');
     }
-    if (!baySlot || !baySlot.isAvailable) {
+    if (!candidate || !candidate.baySlot.isAvailable) {
       notes.push('The selected bay has not been confirmed available.');
     } else {
-      if (baySlot.hubId !== option.targetHubId || baySlot.bayId !== option.assignedBayId) {
-        notes.push('Selected hub and bay do not match the verified capacity result.');
+      const slot = candidate.baySlot;
+      const appointmentIso = option.strategyType === 'COLD_STORAGE_CROSS_DOCK'
+        ? option.crossDockArrivalIso
+        : option.proposedEtaIso;
+      const appointmentMs = Date.parse(appointmentIso ?? '');
+      const slotStartMs = Date.parse(slot.windowStartIso);
+      const slotEndMs = Date.parse(slot.windowEndIso);
+      if (
+        slot.hubId !== option.targetHubId ||
+        slot.bayId !== option.assignedBayId ||
+        !Number.isFinite(appointmentMs) ||
+        !Number.isFinite(slotStartMs) ||
+        !Number.isFinite(slotEndMs) ||
+        appointmentMs < slotStartMs ||
+        appointmentMs >= slotEndMs
+      ) {
+        notes.push('Selected hub, bay, or appointment time does not match the verified capacity result.');
       }
-      const eta = Date.parse(option.proposedEtaIso);
-      const slotStart = Date.parse(baySlot.windowStartIso);
-      const slotEnd = Date.parse(baySlot.windowEndIso);
-      if (!Number.isFinite(slotStart) || !Number.isFinite(slotEnd) || !Number.isFinite(eta) || eta < slotStart || eta >= slotEnd) {
-        notes.push('Proposed ETA falls outside the verified bay slot.');
+      if ((stop?.requiresReefer || option.strategyType === 'COLD_STORAGE_CROSS_DOCK') &&
+        !slot.isReeferEquipped) {
+        notes.push('The planned operation requires a reefer equipped bay.');
       }
-      if (baySlot.isReeferEquipped !== true && stop?.requiresReefer) {
-        notes.push('Target stop requires a reefer equipped bay.');
+      if (
+        candidate.stopId !== option.targetStopId ||
+        candidate.hubId !== option.targetHubId ||
+        candidate.bayId !== option.assignedBayId ||
+        candidate.etaIso !== option.proposedEtaIso ||
+        candidate.estimatedCostUsd !== option.estimatedCostUsd ||
+        candidate.projectedExcursionMins !== option.projectedExcursionMins ||
+        candidate.estimatedDelayMins !== option.estimatedDelayMins
+      ) {
+        notes.push('Option facts differ from the server generated candidate.');
       }
     }
-    if (option.strategyType !== 'BAY_SHIFT') {
-      notes.push('This planner only supports verified bay shift options.');
+
+    if (option.strategyType === 'BAY_SHIFT') {
+      if (stop && option.targetHubId !== stop.hubId) notes.push('Bay shift must remain at the target stop hub.');
+    } else if (option.strategyType === 'COLD_STORAGE_CROSS_DOCK') {
+      const hub = candidate?.coldStorageHub;
+      if (
+        !hub ||
+        !hub.isAvailable ||
+        hub.availableReeferBays <= 0 ||
+        hub.hubId !== option.targetHubId ||
+        hub.minTempC > shipment.coldChain.minTempC ||
+        hub.maxTempC < shipment.coldChain.maxTempC ||
+        hub.crossDockFeeUsd < 0 ||
+        hub.reChillDurationMins !== option.reChillDurationMins
+      ) {
+        notes.push('Cold-storage capacity, temperature range, or cross-dock facts are not verified.');
+      }
+      if (!option.crossDockArrivalIso) {
+        notes.push('Cross-dock arrival time is required.');
+      }
+      if (!Number.isFinite(shipment.remainingRouteDurationMins) ||
+        (shipment.remainingRouteDurationMins ?? 0) <= 0) {
+        notes.push('Measured remaining route duration is required for a cross-dock plan.');
+      }
+    } else if (option.strategyType === 'FLEET_RELAY') {
+      const relay = candidate?.relayCandidate;
+      if (
+        !relay ||
+        !relay.isAvailable ||
+        relay.vehicleId !== option.relayVehicleId ||
+        !option.rendezvousPoint ||
+        relay.suggestedRendezvousPoint.lat !== option.rendezvousPoint.lat ||
+        relay.suggestedRendezvousPoint.lng !== option.rendezvousPoint.lng ||
+        (shipment.cargoVolumeM3 ?? 0) <= 0 ||
+        relay.availableVolumeM3 < (shipment.cargoVolumeM3 ?? Number.POSITIVE_INFINITY) ||
+        (shipment.coldChain.isColdChain && !relay.isReeferEquipped) ||
+        !Number.isFinite(shipment.remainingRouteDurationMins) ||
+        relay.remainingHosMins < relay.handoverDurationMins + (shipment.remainingRouteDurationMins ?? Number.POSITIVE_INFINITY)
+      ) {
+        notes.push('Relay vehicle capacity, refrigeration, HOS, or rendezvous facts are not verified.');
+      }
+    } else {
+      notes.push('The selected mitigation strategy is not supported by the current verifier.');
     }
+
     if (
-      !Number.isFinite(option.estimatedDelayMins) ||
-      (option.estimatedDelayMins ?? -1) < 0 ||
       !Number.isFinite(option.projectedExcursionMins) ||
-      (option.projectedExcursionMins ?? -1) < 0
+      (option.projectedExcursionMins ?? -1) < 0 ||
+      !Number.isFinite(option.estimatedDelayMins) ||
+      (option.estimatedDelayMins ?? -1) < 0
     ) {
       notes.push('Projected delay and thermal exposure are required.');
     }
@@ -64,9 +122,7 @@ export class PolicyVerifierService {
     ) {
       notes.push('SLA preservation claim does not match the target stop delivery window.');
     }
-    if (!stop || !baySlot || !baySlot.isAvailable || notes.length > 0) {
-      return { passed: false, notes };
-    }
+    if (notes.length > 0) return { passed: false, notes };
     if (!option.slaPreserved) notes.push('This option is feasible but incurs the target stop SLA penalty.');
     return { passed: true, notes };
   }

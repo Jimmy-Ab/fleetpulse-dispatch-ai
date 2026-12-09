@@ -46,6 +46,10 @@ export interface RouteStop {
   assignedBayId?: string;
   requiresReefer: boolean;
   latePenaltyUsd: number;
+  /** Optional measured loading/dwell duration; route re-sequencing is skipped without it. */
+  serviceDurationMins?: number;
+  /** Measured drive time from the preceding stop, required to evaluate a stop-order change. */
+  estimatedTravelMinsFromPrevious?: number;
   status: StopStatus;
 }
 
@@ -59,6 +63,10 @@ export interface ShipmentRecord {
   workflowState: WorkflowState;
   driverId: string;
   vehicleId: string;
+  /** Required before a relay candidate can be considered. */
+  cargoVolumeM3?: number;
+  /** Measured route duration from the rendezvous to the active delivery stop. */
+  remainingRouteDurationMins?: number;
   waypoints: CorridorWaypoint[];
   coldChain: ColdChainProfile;
   stops: RouteStop[];

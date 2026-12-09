@@ -34,6 +34,7 @@ export const EnvSchema = z
       .transform((value) => value === 'true'),
     GOOGLE_CALENDAR_BAY_MAP: z.string().optional(),
     GOOGLE_CALENDAR_REEFER_BAY_IDS: z.string().optional(),
+    CROSS_DOCK_MAX_DETOUR_KM: z.coerce.number().min(1).max(250).default(50),
 
     EMAIL_PROVIDER: EmailProviderSchema.default('console'),
     SENDGRID_API_KEY: z.string().optional(),

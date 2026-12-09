@@ -9,6 +9,8 @@ import type { MitigationPlannerPort } from '../../src/integrations/contracts/mit
 import { PolicyVerifierService } from '../../src/modules/solver/policy-verifier.service';
 import { SolverService } from '../../src/modules/solver/solver.service';
 import type { StreamService } from '../../src/modules/stream/stream.service';
+import type { AppConfig } from '../../src/config/app.config';
+import type { ResourceDiscoveryPort } from '../../src/integrations/contracts/resource-discovery.port';
 
 function fixture() {
   const now = Date.now();
@@ -74,7 +76,14 @@ function fixture() {
     ) => Promise.resolve({ rankedCandidateIds: candidates.slice(0, 3).map((candidate) => candidate.candidateId) })),
   };
   const stream = { emit: jest.fn() } as unknown as StreamService;
-  const service = new SolverService(calendar, planner, new PolicyVerifierService(), stream);
+  const config = { solver: { crossDockMaxDetourKm: 50 } } as AppConfig;
+  const resourceDiscovery = {
+    findColdStorageCrossDocks: () => Promise.resolve([]),
+    queryStandbyFleetCandidates: () => Promise.resolve([]),
+  } as ResourceDiscoveryPort;
+  const service = new SolverService(
+    config, calendar, planner, resourceDiscovery, new PolicyVerifierService(), stream,
+  );
   return { service, shipment, riskReport, calendar, planner, stream };
 }
 

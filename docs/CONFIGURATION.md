@@ -23,6 +23,7 @@ All API environment variables are validated at startup via Zod (`apps/api/src/co
 | `GOOGLE_CALENDAR_ENABLED` | No | `false` | Enables Google Calendar bay slot integration |
 | `GOOGLE_CALENDAR_BAY_MAP` | If enabled | Unset | JSON object mapping `hubId:bayId` keys to Google Calendar IDs; bare bay IDs are supported for single-hub use |
 | `GOOGLE_CALENDAR_REEFER_BAY_IDS` | No | Unset | Comma-separated reefer-compatible keys, such as `BOLE:BAY_2`; unmarked bays are excluded for reefer shipments |
+| `CROSS_DOCK_MAX_DETOUR_KM` | No | `50` | Maximum off-corridor detour allowed for cold-storage discovery (`1`- `250` km) |
 | `EMAIL_PROVIDER` | No | `console` | `console`, `gmail`, or `sendgrid` |
 | `SENDGRID_API_KEY` | If `sendgrid` | Unset | SendGrid API key |
 | `EMAIL_FROM_ADDRESS` | No | `dispatch@example.com` | Sender address for stakeholder notices |

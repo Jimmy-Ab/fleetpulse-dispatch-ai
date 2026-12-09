@@ -25,6 +25,9 @@ export interface AppConfig {
     owmApiKey?: string;
     weatherCacheTtlMinutes: number;
   };
+  solver: {
+    crossDockMaxDetourKm: number;
+  };
   calendar: {
     enabled: boolean;
     bayCalendarMap: Record<string, string>;
@@ -93,6 +96,9 @@ export function loadAppConfig(sourceEnv: Record<string, string | undefined> = pr
       orsApiKey: env.OPENROUTESERVICE_API_KEY,
       owmApiKey: env.OPENWEATHERMAP_API_KEY,
       weatherCacheTtlMinutes: env.WEATHER_CACHE_TTL_MINUTES,
+    },
+    solver: {
+      crossDockMaxDetourKm: env.CROSS_DOCK_MAX_DETOUR_KM,
     },
     calendar: {
       enabled: env.GOOGLE_CALENDAR_ENABLED,
