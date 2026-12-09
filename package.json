@@ -1,0 +1,36 @@
+{
+  "name": "fleetpulse-dispatch-ai",
+  "version": "2.0.0",
+  "private": true,
+  "description": "FleetPulse Dispatch AI V2 - Disruption Recovery & Cold-Chain Logistics Platform",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=20.0.0",
+    "npm": ">=10.0.0"
+  },
+  "scripts": {
+    "build": "npm run build --workspace=@fleetpulse/shared && npm run build --workspace=@fleetpulse/api && npm run build --workspace=@fleetpulse/web",
+    "build:shared": "npm run build --workspace=@fleetpulse/shared",
+    "dev:api": "npm run dev --workspace=@fleetpulse/api",
+    "dev:web": "npm run dev --workspace=@fleetpulse/web",
+    "lint": "eslint .",
+    "format": "prettier --write \"**/*.{ts,tsx,js,mjs,json,md,css}\"",
+    "format:check": "prettier --check \"**/*.{ts,tsx,js,mjs,json,md,css}\"",
+    "typecheck": "npm run typecheck --workspace=@fleetpulse/shared && npm run typecheck --workspace=@fleetpulse/api && npm run typecheck --workspace=@fleetpulse/web",
+    "test": "npm run test --workspace=@fleetpulse/shared && npm run test --workspace=@fleetpulse/api && npm run test --workspace=@fleetpulse/web",
+    "eval:scenarios": "npm run eval:scenarios --workspace=@fleetpulse/api"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.22.0",
+    "eslint": "^9.22.0",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "eslint-plugin-react-refresh": "^0.4.19",
+    "globals": "^17.15.0",
+    "prettier": "^3.5.3",
+    "typescript": "^5.8.2",
+    "typescript-eslint": "^8.26.1"
+  }
+}

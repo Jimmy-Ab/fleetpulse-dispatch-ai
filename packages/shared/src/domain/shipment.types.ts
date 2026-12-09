@@ -1,0 +1,68 @@
+import type { MitigationOption } from './mitigation.types';
+
+/**
+ * Core shipment and cold-chain domain contracts shared between backend and frontend.
+ * Aligned with FleetPulse Dispatch AI V2 Specification Section 4.
+ */
+
+export type WorkflowState =
+  | 'MONITORING'
+  | 'RISK_EVALUATED'
+  | 'MITIGATION_PLANNED'
+  | 'VERIFIED'
+  | 'AWAITING_APPROVAL'
+  | 'EXECUTING'
+  | 'COMPLETED'
+  | 'COMPENSATED_FAILURE';
+
+export interface GeoPoint {
+  lat: number;
+  lng: number;
+}
+
+export interface CorridorWaypoint extends GeoPoint {
+  label: string;
+}
+
+export interface ColdChainProfile {
+  isColdChain: boolean;
+  commodityName: string; // e.g., "Refrigerated Biologics"
+  minTempC: number; // e.g., 2.0
+  maxTempC: number; // e.g., 8.0
+  remainingExcursionMins: number; // Safe thermal window remaining
+  cargoValueUsd: number; // Used for SLA vs. diversion trade-off math
+}
+
+export type StopStatus = 'PENDING' | 'EN_ROUTE' | 'ARRIVED' | 'COMPLETED' | 'SKIPPED';
+
+export interface RouteStop {
+  stopId: string;
+  sequence: number;
+  hubId: string;
+  hubName: string;
+  location: GeoPoint;
+  scheduledArrivalIso: string;
+  windowEndIso: string;
+  assignedBayId?: string;
+  requiresReefer: boolean;
+  latePenaltyUsd: number;
+  status: StopStatus;
+}
+
+export interface MitigationOptionRef {
+  optionId: 'OPTION_A' | 'OPTION_B' | 'OPTION_C';
+}
+
+export interface ShipmentRecord {
+  shipmentId: string;
+  version: number; // Optimistic concurrency lock
+  workflowState: WorkflowState;
+  driverId: string;
+  vehicleId: string;
+  waypoints: CorridorWaypoint[];
+  coldChain: ColdChainProfile;
+  stops: RouteStop[];
+  mitigationOptions: MitigationOption[];
+  selectedOptionId?: string;
+  updatedAtIso: string;
+}

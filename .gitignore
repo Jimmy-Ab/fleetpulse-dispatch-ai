@@ -1,0 +1,36 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Build outputs
+dist/
+build/
+*.tsbuildinfo
+
+# Environment files (never commit secrets)
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Logs and debug artifacts
+logs/
+*.log
+npm-debug.log*
+coverage/
+.nyc_output/
+
+# IDE and OS files
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# GCP / Firebase local credentials & emulator data
+*-key.json
+service-account*.json
+firestore-debug.log
+firebase-debug.log
+.firebase/

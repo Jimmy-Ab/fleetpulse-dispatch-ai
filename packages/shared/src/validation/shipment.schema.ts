@@ -1,0 +1,74 @@
+import { z } from 'zod';
+
+export const WorkflowStateSchema = z.enum([
+  'MONITORING',
+  'RISK_EVALUATED',
+  'MITIGATION_PLANNED',
+  'VERIFIED',
+  'AWAITING_APPROVAL',
+  'EXECUTING',
+  'COMPLETED',
+  'COMPENSATED_FAILURE',
+]);
+
+export const GeoPointSchema = z.object({
+  lat: z.number().min(-90).max(90),
+  lng: z.number().min(-180).max(180),
+});
+
+export const CorridorWaypointSchema = GeoPointSchema.extend({
+  label: z.string().min(1),
+});
+
+export const ColdChainProfileSchema = z
+  .object({
+    isColdChain: z.boolean(),
+    commodityName: z.string().min(1),
+    minTempC: z.number(),
+    maxTempC: z.number(),
+    remainingExcursionMins: z.number().min(0),
+    cargoValueUsd: z.number().min(0),
+  })
+  .refine((data) => data.minTempC <= data.maxTempC, {
+    message: 'minTempC must be less than or equal to maxTempC',
+  });
+
+export const MitigationOptionSchema = z.object({
+  optionId: z.enum(['OPTION_A', 'OPTION_B', 'OPTION_C']),
+  strategyType: z.enum(['BAY_SHIFT_RESEQUENCE', 'COLD_STORAGE_CROSS_DOCK', 'FLEET_RELAY']),
+  title: z.string().min(1),
+  targetHubId: z.string().min(1),
+  assignedBayId: z.string().min(1),
+  proposedEtaIso: z.string().datetime(),
+  projectedSpoilageRiskPct: z.number().min(0).max(100),
+  estimatedCostUsd: z.number().min(0),
+  slaPreserved: z.boolean(),
+  verifierPassed: z.boolean(),
+  verifierNotes: z.array(z.string()),
+  sagaSteps: z.array(
+    z.object({
+      stepOrder: z.number().int().positive(),
+      toolName: z.enum([
+        'reserveHubDockBay',
+        'dispatchStakeholderNotice',
+        'assignFleetRelayTransfer',
+      ]),
+      targetResourceId: z.string().min(1),
+      payload: z.record(z.string(), z.unknown()),
+    }),
+  ),
+});
+
+export const ApproveMitigationRequestSchema = z.object({
+  optionId: z.enum(['OPTION_A', 'OPTION_B', 'OPTION_C']),
+  approvedBy: z.string().min(1),
+  notes: z.string().max(500).optional(),
+});
+
+export const InboundResponseWebhookSchema = z.object({
+  actionToken: z.string().min(16),
+  senderEmail: z.string().email(),
+  subject: z.string().min(1),
+  bodyText: z.string().min(1).max(10000),
+  receivedAtIso: z.string().datetime(),
+});

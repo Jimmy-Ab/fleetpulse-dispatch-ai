@@ -1,0 +1,8 @@
+import type { ExecutionLedgerEntry } from '@fleetpulse/shared';
+
+export const LEDGER_REPOSITORY = Symbol('LEDGER_REPOSITORY');
+
+export interface LedgerRepository {
+  findByIdempotencyKey(idempotencyKey: string): Promise<ExecutionLedgerEntry | null>;
+  upsertEntry(entry: ExecutionLedgerEntry): Promise<void>;
+}

@@ -1,0 +1,87 @@
+import { Firestore } from '@google-cloud/firestore';
+import type { ExecutionLedgerEntry, ShipmentRecord } from '@fleetpulse/shared';
+import { OptimisticLockConflictError } from '../errors/domain.exception';
+import type { LedgerRepository } from './ledger.repository';
+import type { ShipmentRepository } from './shipment.repository';
+import { FirestoreProvider } from './firestore.provider';
+
+/** Firestore-backed repositories. Mutations use native transactions for cross-instance concurrency safety. */
+export class FirestoreShipmentRepository implements ShipmentRepository {
+  private readonly collection = 'shipments';
+
+  constructor(private readonly firestoreProvider: FirestoreProvider) {}
+
+  async findById(shipmentId: string): Promise<ShipmentRecord | null> {
+    const snapshot = await this.firestore().collection(this.collection).doc(shipmentId).get();
+    return snapshot.exists ? (snapshot.data() as ShipmentRecord) : null;
+  }
+
+  async listAll(): Promise<ShipmentRecord[]> {
+    const snapshot = await this.firestore().collection(this.collection).get();
+    return snapshot.docs.map((document) => document.data() as ShipmentRecord);
+  }
+
+  async saveWithOptimisticLock(
+    record: ShipmentRecord,
+    expectedVersion: number,
+  ): Promise<ShipmentRecord> {
+    const firestore = this.firestore();
+    const reference = firestore.collection(this.collection).doc(record.shipmentId);
+
+    return firestore.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(reference);
+      const actualVersion = snapshot.exists ? (snapshot.get('version') as number) : 0;
+      if (actualVersion !== expectedVersion) {
+        throw new OptimisticLockConflictError(
+          `Version conflict on shipment ${record.shipmentId}: expected ${expectedVersion}, found ${actualVersion}`,
+          { shipmentId: record.shipmentId, expectedVersion, actualVersion },
+        );
+      }
+
+      const saved: ShipmentRecord = {
+        ...structuredClone(record),
+        version: actualVersion + 1,
+        updatedAtIso: new Date().toISOString(),
+      };
+      transaction.set(reference, saved);
+      return saved;
+    });
+  }
+
+  private firestore(): Firestore {
+    const client = this.firestoreProvider.getClient();
+    if (!client) {
+      throw new Error('Firestore repository was selected while FIRESTORE_MODE=memory');
+    }
+    return client;
+  }
+}
+
+export class FirestoreLedgerRepository implements LedgerRepository {
+  private readonly collection = 'execution_ledger';
+
+  constructor(private readonly firestoreProvider: FirestoreProvider) {}
+
+  async findByIdempotencyKey(idempotencyKey: string): Promise<ExecutionLedgerEntry | null> {
+    const snapshot = await this.firestore()
+      .collection(this.collection)
+      .doc(idempotencyKey)
+      .get();
+    return snapshot.exists ? (snapshot.data() as ExecutionLedgerEntry) : null;
+  }
+
+  async upsertEntry(entry: ExecutionLedgerEntry): Promise<void> {
+    await this.firestore()
+      .collection(this.collection)
+      .doc(entry.idempotencyKey)
+      .set(entry);
+  }
+
+  private firestore(): Firestore {
+    const client = this.firestoreProvider.getClient();
+    if (!client) {
+      throw new Error('Firestore repository was selected while FIRESTORE_MODE=memory');
+    }
+    return client;
+  }
+}
