@@ -33,6 +33,7 @@ export const EnvSchema = z
       .default('false')
       .transform((value) => value === 'true'),
     GOOGLE_CALENDAR_BAY_MAP: z.string().optional(),
+    GOOGLE_CALENDAR_REEFER_BAY_IDS: z.string().optional(),
 
     EMAIL_PROVIDER: EmailProviderSchema.default('console'),
     SENDGRID_API_KEY: z.string().optional(),
@@ -54,14 +55,28 @@ export const EnvSchema = z
           message: 'GCP_PROJECT_ID must be set to the production project ID',
         });
       }
-      if (!env.OPENROUTESERVICE_API_KEY) {
+      if (!env.GEMINI_API_KEY || /replace-with|change-me|example/i.test(env.GEMINI_API_KEY)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['GEMINI_API_KEY'],
+          message: 'GEMINI_API_KEY is required for production mitigation planning',
+        });
+      }
+      if (!env.GOOGLE_CALENDAR_ENABLED) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['GOOGLE_CALENDAR_ENABLED'],
+          message: 'Google Calendar bay availability must be enabled in production',
+        });
+      }
+      if (!env.OPENROUTESERVICE_API_KEY || /replace-with|change-me|example/i.test(env.OPENROUTESERVICE_API_KEY)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['OPENROUTESERVICE_API_KEY'],
           message: 'OPENROUTESERVICE_API_KEY is required in production',
         });
       }
-      if (!env.OPENWEATHERMAP_API_KEY) {
+      if (!env.OPENWEATHERMAP_API_KEY || /replace-with|change-me|example/i.test(env.OPENWEATHERMAP_API_KEY)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['OPENWEATHERMAP_API_KEY'],

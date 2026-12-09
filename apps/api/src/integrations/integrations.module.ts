@@ -1,20 +1,26 @@
 import { Module } from '@nestjs/common';
+import { GeminiPlannerAdapter } from './adapters/gemini-planner.adapter';
+import { GoogleCalendarAdapter } from './adapters/google-calendar.adapter';
 import { OpenRouteServiceAdapter } from './adapters/openrouteservice.adapter';
 import { OpenWeatherAdapter } from './adapters/openweather.adapter';
-import { ROUTING_PORT, WEATHER_PORT } from './integration-tokens';
+import {
+  BAY_CAPACITY_PORT,
+  MITIGATION_PLANNER_PORT,
+  ROUTING_PORT,
+  WEATHER_PORT,
+} from './integration-tokens';
 
-/**
- * IntegrationsModule binds external service ports (OpenRouteService, OpenWeatherMap,
- * Google Calendar, Gmail/SendGrid, and Gemini 2.5 Flash) to concrete adapters.
- * Concrete adapters will be wired here during Phases 1-3.
- */
 @Module({
   providers: [
+    GeminiPlannerAdapter,
+    GoogleCalendarAdapter,
     OpenRouteServiceAdapter,
     OpenWeatherAdapter,
+    { provide: BAY_CAPACITY_PORT, useExisting: GoogleCalendarAdapter },
+    { provide: MITIGATION_PLANNER_PORT, useExisting: GeminiPlannerAdapter },
     { provide: ROUTING_PORT, useExisting: OpenRouteServiceAdapter },
     { provide: WEATHER_PORT, useExisting: OpenWeatherAdapter },
   ],
-  exports: [ROUTING_PORT, WEATHER_PORT],
+  exports: [BAY_CAPACITY_PORT, MITIGATION_PLANNER_PORT, ROUTING_PORT, WEATHER_PORT],
 })
 export class IntegrationsModule {}

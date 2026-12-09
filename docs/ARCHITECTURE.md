@@ -29,7 +29,7 @@ fleetpulse-dispatch-ai/
 │       │   ├── crypto/           # SHA-256 idempotency key builder & HMAC action tokens
 │       │   └── persistence/      # Repository ports, FirestoreProvider, in-memory and Firestore repositories
 │       ├── health/               # GET /api/health
-│       ├── integrations/         # External service ports (adapters are planned, not yet implemented)
+│       ├── integrations/         # External ports plus ORS, OWM, Calendar, and Gemini adapters
 │       ├── modules/
 │       │   ├── stream/           # SSE execution stream hub (GET /api/shipments/:id/stream)
 │       │   ├── fsm/              # Deterministic Finite State Machine & transition guard
@@ -56,7 +56,7 @@ All module dependencies form a strict Directed Acyclic Graph (DAG):
          │                            │
          └──────────────┬─────────────┘
                         ▼
-               [IntegrationsModule] (Ports; adapters planned)
+               [IntegrationsModule] (ports + read-only adapters)
                         │
    ┌────────────────────┼────────────────────┐
    ▼                    ▼                    ▼
@@ -79,20 +79,20 @@ All module dependencies form a strict Directed Acyclic Graph (DAG):
 | --- | --- | --- | --- |
 | `AppConfigModule` | Validated `AppConfig` | `APP_CONFIG` token | All backend modules |
 | `CommonModule` | Structured logger, crypto utils, auth guards, persistence repos | `SHIPMENT_REPOSITORY`, `LEDGER_REPOSITORY`, guards, logger | All backend modules |
-| `IntegrationsModule` | External API adapters (ORS, OWM, GCal, Gmail/SendGrid, Gemini) | `ROUTING_PORT`, `WEATHER_PORT`, `CALENDAR_PORT`, `MESSAGING_PORT`, `LLM_PLANNER_PORT` | `TelemetryModule`, `SolverModule`, `SagaModule` |
+| `IntegrationsModule` | External API adapters (ORS, OWM, GCal, Gmail/SendGrid, Gemini) | `ROUTING_PORT`, `WEATHER_PORT`, `BAY_CAPACITY_PORT`, `MITIGATION_PLANNER_PORT`; mutating `CALENDAR_PORT`, messaging, and inbound parsing remain Phase 3 | `TelemetryModule`, `SolverModule`, `SagaModule` |
 | `StreamModule` | RxJS SSE broadcast stream per `shipmentId` | `StreamService.emit()`, `GET /api/shipments/:id/stream` | Any domain module (leaf dependency) |
 | `FsmModule` | State transition validation & optimistic-locked state updates | `FsmService.assertValidTransition()`, `FsmService.transitionState()` | `SagaModule`, `DispatchModule`, `WebhooksModule` |
 | `TelemetryModule` | Corridor waypoint extraction, spatial weather cache, thermal decay scoring | `TelemetryService.evaluateCorridorRisk()` | `DispatchModule`, `EvalHarness` |
-| `SolverModule` | Bay checks, ripple optimization, Gemini planning, rule-based `PolicyVerifierService` | `SolverService.generateMitigationOptions()`, `PolicyVerifierService.verifyOption()` | `DispatchModule`, `WebhooksModule`, `EvalHarness` |
+| `SolverModule` | Bay/time candidate generation, Gemini ranking, deterministic rule-based `PolicyVerifierService` | `SolverService.generateMitigationOptions()`, `PolicyVerifierService.verifyOption()` | `DispatchModule`, `WebhooksModule`, `EvalHarness` |
 | `SagaModule` | Idempotent `execution_ledger` checks & LIFO rollback stack | `SagaService.executeMitigation()` | `DispatchModule`, `EvalHarness` |
-| `DispatchModule` | Dispatcher REST routes (`/api/shipments`, `/kpis`, `/approve`, `/simulate-disruption`) | HTTP endpoints | External clients (`apps/web`) |
+| `DispatchModule` | Dispatcher REST routes (`/api/shipments`, `/kpis`, `/:id/plan`, `/:id/approve`, `/:id/simulate-disruption`) | HTTP endpoints | External clients (`apps/web`) |
 | `WebhooksModule` | Inbound email/reply parsing & re-plan trigger (`/api/webhooks/inbound-response`) | HTTP webhook endpoint | Email provider webhook |
 
 ## 4. Security Architecture
 
 - **Startup Env Validation**: `EnvSchema` validates configuration before NestJS listens; production mode requires native Firestore and an explicit GCP project, rejects example HMAC/API-key placeholders, requires a 32-character dispatcher API key, and blocks wildcard CORS origins.
 - **Backend-Enforced Authorization**:
-  - Mutating dispatcher endpoints (`/approve`, `/simulate-disruption`) are protected by `ApiAuthGuard` (`x-api-key` checked with `crypto.timingSafeEqual`).
+  - Mutating dispatcher endpoints (`/plan`, `/approve`, `/simulate-disruption`) are protected by `ApiAuthGuard` (`x-api-key` checked with `crypto.timingSafeEqual`).
   - Inbound webhooks (`/api/webhooks/inbound-response`) are protected by `WebhookSignatureGuard`, verifying HMAC-SHA256 signed action tokens (`signActionToken` / `verifyActionToken`).
 - **HTTP Hardening**: `helmet()` security headers, explicit `CORS_ORIGINS` allowlist, Zod runtime schema validation on payloads, and `AllExceptionsFilter` returning sanitized `ApiErrorEnvelope` responses without leaking internal stack traces.
 - **Log Redaction**: `StructuredLoggerService` redacts `authorization`, `x-api-key`, `apiKey`, `secret`, and `token` keys before emitting JSON logs.
@@ -106,13 +106,15 @@ All module dependencies form a strict Directed Acyclic Graph (DAG):
 
 ## 6. Implementation Status
 
-Phase 1 telemetry now includes [OpenRouteService GeoJSON directions](https://giscience.github.io/openrouteservice/v9.10.0/api-reference/endpoints/directions/requests-and-return-types), [OpenWeather current conditions](https://openweathermap.org/api/current), a 30-minute route/weather cache, deterministic delay/thermal/SLA scoring, and `TELEMETRY_SCORED` SSE events. If a shipment already contains at least three corridor waypoints, those stored samples are used without spending another routing request. Without ORS credentials, the fallback uses stored waypoints and a 30-minute reference duration per sample. OpenWeather current conditions are not a forecast, so they do not predict weather at a future arrival time.
+Phase 1 telemetry includes [OpenRouteService GeoJSON directions](https://giscience.github.io/openrouteservice/v9.10.0/api-reference/endpoints/directions/requests-and-return-types), [OpenWeather current conditions](https://openweathermap.org/api/current), a 30-minute route/weather cache, deterministic delay/thermal/SLA scoring, and `TELEMETRY_SCORED` SSE events. If a shipment already contains at least three corridor waypoints, those stored samples are used without another routing request. Without ORS credentials, the fallback uses stored waypoints and a 30-minute reference duration per sample. OpenWeather current conditions are not a forecast.
 
-The initial deterministic heuristic is intentionally explicit and uncalibrated: each segment's rain and wind rates are capped and applied to its estimated route duration; when ORS duration is unavailable, the reference segment duration is 30 minutes. For cold-chain cargo, delay exposure is increased by up to 2x when ambient temperature exceeds the cargo's maximum band. Delay risk thresholds are 30/60/120 minutes; cold-chain risk tiers compare predicted excursion with 40%/75%/100% of the remaining buffer; any predicted stop penalty raises risk to at least HIGH. SLA penalties use each pending/in-progress stop's fixed `latePenaltyUsd` when projected arrival exceeds its window end. These starter coefficients need calibration against historical routes and operations policy before they are used as dispatch authority.
+The initial risk heuristic remains uncalibrated: rain and wind rates are capped per segment, delay risk thresholds are 30/60/120 minutes, cold-chain risk compares excursion against 40%/75%/100% of the remaining buffer, and fixed stop penalties raise risk to at least HIGH. Historical route data and operations policy are needed before using these estimates as dispatch authority.
 
-The remaining Phase 2–4 work includes bay/route solvers, planner and policy rules, Saga execution, dispatcher mutation workflows, inbound reply replanning, calendar/messaging/Gemini adapters, UI interactions, and the registered benchmark scenarios. Their current service/controller methods deliberately return `NotImplementedFeatureError` or the harness reports zero registered scenarios.
+Phase 2 adds read-only Google Calendar availability checks using Application Default Credentials, hub-qualified bay calendar maps, explicit reefer-bay configuration, and Gemini 2.5 Flash structured ranking of server-generated candidate IDs. `POST /api/shipments/:id/plan` evaluates risk, obtains available bay/time candidates, runs deterministic policy verification, and transitions verified plans through the FSM to `AWAITING_APPROVAL`. The planner currently emits only bay/time shifts. Its dock service duration is a 60-minute assumption, and the calendar check is a snapshot; Phase 3 must recheck capacity immediately before any booking.
 
-## 7. Testing & Verification Commands
+Multi-stop resequencing, cold-storage cross-dock discovery, fleet relay discovery/HOS constraints, and their associated inventory data are still absent. The shipment contract does not contain stop travel durations, cargo volume, driver hours, cross-dock inventory, or relay fleet availability, so the planner does not fabricate those options. Gemini ranks feasible candidates only; it cannot change their verified operational facts.
+
+Phase 3 remains Saga execution, calendar booking/messaging adapters, inbound reply replanning, and fresh capacity checks before mutations. Phase 4 remains the interactive operations UI and registered benchmark scenarios; the current harness still registers zero scenarios.\n\n## 7. Testing & Verification Commands
 
 - `npm run typecheck`: TypeScript strict verification across `shared`, `api`, and `web`.
 - `npm run lint`: ESLint type-aware linting across all packages and apps.

@@ -4,6 +4,7 @@ export type MitigationOptionId = 'OPTION_A' | 'OPTION_B' | 'OPTION_C';
 
 export type MitigationStrategyType =
   | 'BAY_SHIFT_RESEQUENCE'
+  | 'BAY_SHIFT'
   | 'COLD_STORAGE_CROSS_DOCK'
   | 'FLEET_RELAY';
 
@@ -31,6 +32,12 @@ export interface MitigationOption {
   slaPreserved: boolean;
   verifierPassed: boolean;
   verifierNotes: string[];
+  /** Stop whose dock appointment this option changes. */
+  targetStopId?: string;
+  /** Thermal excursion projected at the proposed arrival. */
+  projectedExcursionMins?: number;
+  /** Delay from the currently projected arrival. */
+  estimatedDelayMins?: number;
   sagaSteps: PlannedToolAction[];
 }
 

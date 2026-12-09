@@ -35,7 +35,7 @@ export const ColdChainProfileSchema = z
 
 export const MitigationOptionSchema = z.object({
   optionId: z.enum(['OPTION_A', 'OPTION_B', 'OPTION_C']),
-  strategyType: z.enum(['BAY_SHIFT_RESEQUENCE', 'COLD_STORAGE_CROSS_DOCK', 'FLEET_RELAY']),
+  strategyType: z.enum(['BAY_SHIFT_RESEQUENCE', 'BAY_SHIFT', 'COLD_STORAGE_CROSS_DOCK', 'FLEET_RELAY']),
   title: z.string().min(1),
   targetHubId: z.string().min(1),
   assignedBayId: z.string().min(1),
@@ -45,6 +45,9 @@ export const MitigationOptionSchema = z.object({
   slaPreserved: z.boolean(),
   verifierPassed: z.boolean(),
   verifierNotes: z.array(z.string()),
+  targetStopId: z.string().min(1).optional(),
+  projectedExcursionMins: z.number().min(0).optional(),
+  estimatedDelayMins: z.number().min(0).optional(),
   sagaSteps: z.array(
     z.object({
       stepOrder: z.number().int().positive(),

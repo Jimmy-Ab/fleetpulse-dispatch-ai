@@ -28,6 +28,7 @@ export interface AppConfig {
   calendar: {
     enabled: boolean;
     bayCalendarMap: Record<string, string>;
+    reeferBayIds: Set<string>;
   };
   messaging: {
     provider: ValidatedEnv['EMAIL_PROVIDER'];
@@ -42,7 +43,7 @@ function parseBayCalendarMap(raw?: string): Record<string, string> {
   }
   const parsed: unknown = JSON.parse(raw);
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    throw new Error('GOOGLE_CALENDAR_BAY_MAP must be a JSON object mapping bayId to calendarId');
+    throw new Error('GOOGLE_CALENDAR_BAY_MAP must map hubId:bayId keys to calendar IDs');
   }
   const result: Record<string, string> = {};
   for (const [key, val] of Object.entries(parsed)) {
@@ -96,6 +97,7 @@ export function loadAppConfig(sourceEnv: Record<string, string | undefined> = pr
     calendar: {
       enabled: env.GOOGLE_CALENDAR_ENABLED,
       bayCalendarMap: parseBayCalendarMap(env.GOOGLE_CALENDAR_BAY_MAP),
+      reeferBayIds: new Set((env.GOOGLE_CALENDAR_REEFER_BAY_IDS ?? '').split(',').map((id) => id.trim()).filter(Boolean)),
     },
     messaging: {
       provider: env.EMAIL_PROVIDER,

@@ -46,7 +46,7 @@ The intended stack is an npm-workspaces TypeScript monorepo: NestJS modular mono
 ## Configuration and runtime
 
 - Local development defaults to `FIRESTORE_MODE=memory`; `emulator` requires `FIRESTORE_EMULATOR_HOST`; production requires `FIRESTORE_MODE=firestore` and an explicit `GCP_PROJECT_ID`.
-- Production requires a non-example HMAC secret, a non-example dispatcher API key of at least 32 characters, and explicit non-wildcard CORS origins.
+- Production requires non-placeholder Gemini, routing, and weather API keys, enabled Google Calendar with a valid bay map, Firestore Native Mode, a non-example HMAC secret, a non-example dispatcher API key of at least 32 characters, and explicit non-wildcard CORS origins.
 - Calendar integration requires a valid JSON `GOOGLE_CALENDAR_BAY_MAP` when enabled. SendGrid mode requires `SENDGRID_API_KEY`.
 - External API credentials are optional for startup, but calls to those adapters must fail clearly when the required credential is absent. Never silently fabricate live telemetry.
 - Cloud Run supplies `PORT`; keep the application listening on the validated configured port.
@@ -84,7 +84,7 @@ Implement in the approved phases: (1) FSM, Firestore concurrency, corridor telem
 
 ## Current implementation status
 
-The repository contains shared contracts and schemas, module scaffolding, security/config validation, in-memory and Firestore repositories, health and SSE foundations, and web layout shells. Phase 1 telemetry now includes ORS corridor sampling, OWM current-weather adapters, 30-minute route/weather caches, deterministic delay/thermal/SLA scoring, and SSE reports. Its current-weather inputs and starter heuristic coefficients are not calibrated as dispatch authority; historical route validation and operations approval are still needed. Mitigation planning/policy rules, Saga execution, dispatcher mutation workflows, inbound reply replanning, calendar/messaging/Gemini adapters, and the registered evaluation scenarios remain incomplete until implemented and verified. The UI files are structural shells, not a complete operational console.
+The repository contains shared contracts and schemas, module scaffolding, security/config validation, in-memory and Firestore repositories, health and SSE foundations, and web layout shells. Phase 1 telemetry includes ORS corridor sampling, OWM current-weather adapters, 30-minute route/weather caches, deterministic delay/thermal/SLA scoring, and SSE reports. Its current-weather inputs and starter heuristic coefficients are not calibrated as dispatch authority; historical route validation and operations approval are still needed. Phase 2 now includes Google Calendar read-only bay checks via ADC, a constrained Gemini candidate ranker, deterministic bay/reefer/SLA/thermal policy checks, and the authenticated `POST /api/shipments/:id/plan` FSM flow. The solver currently offers bay/time shifts only, with a 60-minute dock duration assumption; cross-dock, relay/HOS, and true multi-stop resequencing await operational data and discovery integrations. Phase 3 Saga execution, inbound reply replanning, and mutating adapters remain incomplete. Phase 4 UI interactions and registered evaluation scenarios remain incomplete. The UI files are structural shells, not a complete operational console.
 
 ## Working practices
 

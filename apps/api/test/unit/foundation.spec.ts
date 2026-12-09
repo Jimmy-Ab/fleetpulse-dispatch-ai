@@ -60,11 +60,23 @@ describe('Backend architectural foundation', () => {
       GCP_PROJECT_ID: 'fleetpulse-production',
       OPENROUTESERVICE_API_KEY: 'ors-production-key',
       OPENWEATHERMAP_API_KEY: 'weather-production-key',
+      GEMINI_API_KEY: 'gemini-production-key',
+      GOOGLE_CALENDAR_ENABLED: 'true',
+      GOOGLE_CALENDAR_BAY_MAP: '{"BOLE:BAY_2":"calendar-bay-2"}',
+      GOOGLE_CALENDAR_REEFER_BAY_IDS: 'BOLE:BAY_2',
       WEBHOOK_HMAC_SECRET: 'secure-hmac-secret-that-is-long-enough',
       DISPATCHER_API_KEY: 'a'.repeat(32),
       CORS_ORIGINS: 'https://dispatch.example.com',
     });
     expect(config.firestore.mode).toBe('firestore');
+    expect(config.calendar.reeferBayIds.has('BOLE:BAY_2')).toBe(true);
+  });
+
+  it('rejects placeholder provider credentials in production', () => {
+    expect(() => loadAppConfig({
+      NODE_ENV: 'production',
+      GEMINI_API_KEY: 'replace-with-gemini-api-key',
+    })).toThrow(/GEMINI_API_KEY is required for production mitigation planning/);
   });
 
   it('requires bay calendars when calendar integration is enabled', () => {

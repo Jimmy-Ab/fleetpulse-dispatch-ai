@@ -1,6 +1,6 @@
 # Configuration & Environment Guide
 
-All API environment variables are validated at startup via Zod (`apps/api/src/config/env.schema.ts`). Invalid or missing production configuration causes immediate fail-fast exit. `FIRESTORE_MODE=memory` selects in-process repositories; `emulator` and `firestore` select Firestore-backed repositories, with shipment writes protected by Firestore transactions. Corridor evaluation requires an OpenWeather key. OpenRouteService is used to route shipments with fewer than three stored waypoints when its key is configured; otherwise telemetry falls back to stored points and reference segment durations.
+All API environment variables are validated at startup via Zod (`apps/api/src/config/env.schema.ts`). Google Calendar uses Application Default Credentials with the `calendar.events.readonly` scope; grant the runtime identity access to each configured bay calendar. Local development can use ADC without committing service-account keys. Planning requires `GEMINI_API_KEY` at request time. Configure hub-qualified keys such as `BOLE:BAY_2` and explicitly mark reefer bays so incompatible bays are never offered. Invalid or missing production configuration causes immediate fail-fast exit. `FIRESTORE_MODE=memory` selects in-process repositories; `emulator` and `firestore` select Firestore-backed repositories, with shipment writes protected by Firestore transactions. Corridor evaluation requires an OpenWeather key. OpenRouteService is used to route shipments with fewer than three stored waypoints when its key is configured; otherwise telemetry falls back to stored points and reference segment durations.
 
 ## Backend Environment Variables (`apps/api/.env`)
 
@@ -15,13 +15,14 @@ All API environment variables are validated at startup via Zod (`apps/api/src/co
 | `FIRESTORE_MODE` | No | `memory` | `memory` (local/eval), `emulator`, or `firestore` (GCP Native Mode); production requires `firestore` |
 | `GCP_PROJECT_ID` | No | `fleetpulse-dev-project` | Google Cloud Project ID |
 | `FIRESTORE_EMULATOR_HOST` | If `emulator` | Unset | e.g. `localhost:8080`; the API passes this host to the Firestore client |
-| `GEMINI_API_KEY` | Phase 2+ | Unset | Google AI Studio / `@google/genai` API key |
+| `GEMINI_API_KEY` | When planning | Unset | Google AI Studio Gemini API key for constrained candidate ranking |
 | `GEMINI_MODEL` | No | `gemini-2.5-flash` | Gemini model ID |
 | `OPENROUTESERVICE_API_KEY` | Yes (prod) | Unset | OpenRouteService route sampling key (2,000 req/day free); production requires it |
 | `OPENWEATHERMAP_API_KEY` | Yes (prod) | Unset | OpenWeather current conditions key (1,000 req/day free); production requires it |
 | `WEATHER_CACHE_TTL_MINUTES` | No | `30` | Spatial grid cache TTL in minutes (`1`-`180`) |
 | `GOOGLE_CALENDAR_ENABLED` | No | `false` | Enables Google Calendar bay slot integration |
-| `GOOGLE_CALENDAR_BAY_MAP` | If enabled | Unset | JSON object mapping `bayId` to Google Calendar ID; required when integration is enabled |
+| `GOOGLE_CALENDAR_BAY_MAP` | If enabled | Unset | JSON object mapping `hubId:bayId` keys to Google Calendar IDs; bare bay IDs are supported for single-hub use |
+| `GOOGLE_CALENDAR_REEFER_BAY_IDS` | No | Unset | Comma-separated reefer-compatible keys, such as `BOLE:BAY_2`; unmarked bays are excluded for reefer shipments |
 | `EMAIL_PROVIDER` | No | `console` | `console`, `gmail`, or `sendgrid` |
 | `SENDGRID_API_KEY` | If `sendgrid` | Unset | SendGrid API key |
 | `EMAIL_FROM_ADDRESS` | No | `dispatch@example.com` | Sender address for stakeholder notices |

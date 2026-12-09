@@ -14,6 +14,7 @@
   "dependencies": {
     "@fleetpulse/shared": "*",
     "@google-cloud/firestore": "^7.11.0",
+    "google-auth-library": "^9.15.1",
     "@nestjs/common": "^11.0.11",
     "@nestjs/core": "^11.0.11",
     "@nestjs/platform-express": "^11.0.11",

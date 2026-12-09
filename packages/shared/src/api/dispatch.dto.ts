@@ -1,4 +1,5 @@
-import type { MitigationOptionId } from '../domain/mitigation.types';
+import type { CorridorRiskReport, MitigationOption, MitigationOptionId } from '../domain/mitigation.types';
+import type { WorkflowState } from '../domain/shipment.types';
 
 export interface ApproveMitigationRequestDto {
   optionId: MitigationOptionId;
@@ -15,6 +16,13 @@ export interface SimulateDisruptionRequestDto {
   scenario: ChaosDisruptionScenario;
   delayMinutes?: number;
   affectedBayId?: string;
+}
+
+export interface PlanMitigationResponseDto {
+  shipmentId: string;
+  workflowState: WorkflowState;
+  riskReport: CorridorRiskReport;
+  options: MitigationOption[];
 }
 
 export interface DashboardKpiSummary {
