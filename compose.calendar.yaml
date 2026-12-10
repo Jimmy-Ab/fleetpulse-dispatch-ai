@@ -1,0 +1,12 @@
+# Google Calendar bay access for the API container.
+# Usage: GOOGLE_CREDENTIALS_FILE=$HOME/.config/fleetpulse/calendar-sa.json \
+#        docker compose -f compose.yaml -f compose.calendar.yaml up --build
+services:
+  api:
+    environment:
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/google-credentials.json
+    volumes:
+      - type: bind
+        source: ${GOOGLE_CREDENTIALS_FILE:?Set GOOGLE_CREDENTIALS_FILE to the service-account JSON path}
+        target: /run/secrets/google-credentials.json
+        read_only: true

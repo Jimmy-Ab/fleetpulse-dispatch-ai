@@ -9,6 +9,7 @@ RUN npm ci --workspace=@fleetpulse/shared --workspace=@fleetpulse/web
 
 COPY packages/shared/src ./packages/shared/src
 COPY apps/web/index.html ./apps/web/index.html
+COPY apps/web/public ./apps/web/public
 COPY apps/web/src ./apps/web/src
 ARG VITE_API_BASE_URL=
 ENV VITE_API_BASE_URL=${VITE_API_BASE_URL}
