@@ -1,4 +1,4 @@
-import type { MitigationOption } from './mitigation.types';
+import type { MitigationOption, MutatingToolName } from './mitigation.types';
 
 /**
  * Core shipment and cold-chain domain contracts shared between backend and frontend.
@@ -79,10 +79,24 @@ export interface ShipmentRecord {
   stops: RouteStop[];
   mitigationOptions: MitigationOption[];
   selectedOptionId?: string;
+  /** Dispatcher who approved the selected option, kept for the audit trail. */
+  approvedBy?: string;
+  /** Whether the selected option was approved by a dispatcher or by the minor-change autopilot policy. */
+  approvalMode?: 'DISPATCHER' | 'AUTOPILOT';
+  /** When the Saga finished the selected option; starts the autopilot undo window. */
+  executionCompletedAtIso?: string;
+  /** Dispatcher who undid an autopilot execution. */
+  undoneBy?: string;
+  /** Risk the current options were planned against, kept for the decision record and savings estimate. */
+  planRiskSnapshot?: { projectedTotalDelayMins: number; projectedExcursionDeltaMins: number; projectedSlaPenaltyUsd: number };
+  /** Non-production fault injected by the disruption simulator; the Saga fails this action once. */
+  simulatedFailureAction?: MutatingToolName;
   /** Stable identifier for an in-progress Saga retry. */
   activeExecutionId?: string;
   /** Operational contacts eligible to receive shipment notices and reply webhooks. */
   stakeholderEmails?: string[];
+  /** Driver contact that receives updated route instructions after an executed plan. */
+  driverEmail?: string;
   updatedAtIso: string;
 }
 

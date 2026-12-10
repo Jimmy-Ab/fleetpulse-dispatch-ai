@@ -16,6 +16,10 @@ export interface SagaStepResult {
   externalReferenceId?: string;
   executedAtIso: string;
   errorMessage?: string;
+  /** Wall-clock time of the provider call, shown in the SSE trace. */
+  durationMs?: number;
+  /** Credential-free copy of the request the step sent (booking window, notice recipient, relay transfer). */
+  requestSummary?: Record<string, unknown>;
 }
 
 export interface ExecutionLedgerEntry {
@@ -38,6 +42,8 @@ export interface DockBookingDto {
   endIso: string;
   requiresReefer: boolean;
   eventId?: string;
+  /** Signed reply token written into the event so hub staff can answer the plan (spec 2.5). Never persisted in the ledger. */
+  actionToken?: string;
 }
 
 export interface EtaNoticeDto {
@@ -46,7 +52,11 @@ export interface EtaNoticeDto {
   subject: string;
   proposedEtaIso: string;
   assignedBayId?: string;
-  actionToken: string;
+  /** Present for stakeholder notices; driver instructions carry no reply token. */
+  actionToken?: string;
+  audience?: 'STAKEHOLDER' | 'DRIVER';
+  /** Step-by-step route instructions for the driver after an executed plan. */
+  driverInstructions?: string[];
 }
 
 export interface CorrectionNoticeDto {

@@ -1,6 +1,8 @@
 export * from './domain/shipment.types';
+export * from './domain/operational-kpis';
 export * from './domain/mitigation.types';
 export * from './domain/planner.types';
+export * from './domain/planner-tools';
 export * from './validation/planner.schema';
 export * from './validation/resource.schema';
 export * from './validation/telemetry.schema';
@@ -9,6 +11,8 @@ export * from './domain/saga.types';
 export * from './domain/fsm.transitions';
 export * from './events/sse.types';
 export * from './api/dispatch.dto';
+export * from './api/auth.dto';
+export * from './domain/decision-value';
 export * from './api/webhook.types';
 export * from './api/error.types';
 export * from './validation/shipment.schema';

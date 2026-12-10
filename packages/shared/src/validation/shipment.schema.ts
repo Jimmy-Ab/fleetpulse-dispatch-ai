@@ -53,6 +53,7 @@ export const MitigationOptionSchema = z.object({
   relayVehicleId: z.string().min(1).optional(),
   relayHandoverEtaIso: z.string().datetime().optional(),
   rendezvousPoint: GeoPointSchema.optional(),
+  crossDockLocation: GeoPointSchema.optional(),
   plannedStopSequence: z.array(z.string().min(1)).optional(),
   plannedStopAppointments: z.array(z.object({
     stopId: z.string().min(1),
@@ -60,6 +61,7 @@ export const MitigationOptionSchema = z.object({
     bayId: z.string().min(1),
     arrivalIso: z.string().datetime(),
   })).optional(),
+  plannerRationale: z.string().max(600).optional(),
   sagaSteps: z.array(
     z.object({
       stepOrder: z.number().int().positive(),
@@ -76,7 +78,8 @@ export const MitigationOptionSchema = z.object({
 
 export const ApproveMitigationRequestSchema = z.object({
   optionId: z.enum(['OPTION_A', 'OPTION_B', 'OPTION_C']),
-  approvedBy: z.string().min(1),
+  /** Ignored by the API: the approver is the signed-in dispatcher. */
+  approvedBy: z.string().min(1).optional(),
   notes: z.string().max(500).optional(),
 });
 

@@ -50,8 +50,12 @@ export interface MitigationOption {
   relayVehicleId?: string;
   relayHandoverEtaIso?: string;
   rendezvousPoint?: GeoPoint;
+  /** Location of the cold-storage hub for cross-dock options, for the route map. */
+  crossDockLocation?: GeoPoint;
   plannedStopSequence?: string[];
   plannedStopAppointments?: PlannedStopAppointment[];
+  /** Why the planner ranked this option where it did. Advisory only; the verifier decides validity. */
+  plannerRationale?: string;
   sagaSteps: PlannedToolAction[];
 }
 

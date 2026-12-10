@@ -9,6 +9,14 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./operational-kpis": {
+      "types": "./dist/domain/operational-kpis.d.ts",
+      "default": "./dist/domain/operational-kpis.js"
+    },
+    "./decision-value": {
+      "types": "./dist/domain/decision-value.d.ts",
+      "default": "./dist/domain/decision-value.js"
     }
   },
   "scripts": {

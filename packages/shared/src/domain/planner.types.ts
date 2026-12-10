@@ -33,4 +33,8 @@ export interface MitigationCandidate {
 
 export interface MitigationCandidateRanking {
   rankedCandidateIds: string[];
+  /** Planner explanation per ranked candidate, shown to the dispatcher. */
+  rationales?: Record<string, string>;
+  /** Discovery tools the planner called, in order. */
+  toolCalls?: string[];
 }

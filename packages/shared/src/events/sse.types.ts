@@ -11,6 +11,9 @@ export type StreamEventType =
   | 'POLICY_VERIFIER_RESULT'
   | 'SAGA_STEP_UPDATE'
   | 'INBOUND_WEBHOOK_REPLAN'
+  | 'PLANNER_TOOL_CALL'
+  | 'AUTOPILOT_DECISION'
+  | 'DECISION_RECORDED'
   | 'ERROR';
 
 export interface StreamEventBase<TType extends StreamEventType, TPayload> {
@@ -44,4 +47,33 @@ export type StreamEvent =
       'INBOUND_WEBHOOK_REPLAN',
       { sender: string; parsedConstraintSummary: string }
     >
+  | StreamEventBase<'PLANNER_TOOL_CALL', {
+      round: number;
+      toolName: string;
+      arguments: Record<string, unknown>;
+      ok: boolean;
+      summary: string;
+      candidateCount: number;
+    }>
+  | StreamEventBase<'AUTOPILOT_DECISION', {
+      optionId: string;
+      autoExecuted: boolean;
+      reason: string;
+    }>
+  | StreamEventBase<'DECISION_RECORDED', DecisionRecord>
   | StreamEventBase<'ERROR', { code: string; message: string }>;
+
+/** Audit entry for the history page: who decided what, why, and the estimated value. */
+export interface DecisionRecord {
+  kind: 'EXECUTED' | 'UNDONE';
+  optionId: string;
+  optionTitle: string;
+  strategyType: MitigationOption['strategyType'];
+  mode: 'DISPATCHER' | 'AUTOPILOT';
+  decidedBy: string;
+  rationale?: string;
+  estimatedCostUsd: number;
+  penaltyAvoidedUsd: number;
+  spoilageAvoidedUsd: number;
+  netSavingUsd: number;
+}
