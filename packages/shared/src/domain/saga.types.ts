@@ -49,6 +49,13 @@ export interface EtaNoticeDto {
   actionToken: string;
 }
 
+export interface CorrectionNoticeDto {
+  noticeId: string;
+  shipmentId: string;
+  recipient: string;
+  reason: string;
+}
+
 export interface RelayTransferDto {
   primaryShipmentId: string;
   relayVehicleId: string;

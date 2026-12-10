@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { isVehiclePositionFresh, type MitigationCandidate, type MitigationOption, type ShipmentRecord } from '@fleetpulse/shared';
+import { isBayBlockedAt, isVehiclePositionFresh, type MitigationCandidate, type MitigationOption, type ShipmentRecord } from '@fleetpulse/shared';
 
 export interface PolicyVerificationResult {
   passed: boolean;
@@ -38,6 +38,9 @@ export class PolicyVerifierService {
         appointmentMs >= slotEndMs
       ) {
         notes.push('Selected hub, bay, or appointment time does not match the verified capacity result.');
+      }
+      if (stop && isBayBlockedAt(stop, slot.bayId, appointmentIso ?? '')) {
+        notes.push('Selected bay is blocked by an active operational constraint.');
       }
       if ((stop?.requiresReefer || option.strategyType === 'COLD_STORAGE_CROSS_DOCK') &&
         !slot.isReeferEquipped) {

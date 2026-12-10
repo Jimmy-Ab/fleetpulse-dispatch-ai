@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import {
   MitigationOptionSchema,
+  isBayBlockedAt,
   isVehiclePositionFresh,
   type CorridorRiskReport,
   type MitigationCandidate,
@@ -79,7 +80,8 @@ export class SolverService {
           stop.requiresReefer,
         );
         for (const slot of slots) {
-          if (!slot.isAvailable || (stop.requiresReefer && !slot.isReeferEquipped) || slot.hubId !== stop.hubId) {
+          if (!slot.isAvailable || (stop.requiresReefer && !slot.isReeferEquipped) || slot.hubId !== stop.hubId ||
+            isBayBlockedAt(stop, slot.bayId, etaIso)) {
             continue;
           }
           const eta = new Date(etaIso);
@@ -212,7 +214,8 @@ export class SolverService {
           targetStop.requiresReefer,
         );
         for (const slot of slots) {
-          if (!slot.isAvailable || (targetStop.requiresReefer && !slot.isReeferEquipped)) continue;
+          if (!slot.isAvailable || (targetStop.requiresReefer && !slot.isReeferEquipped) ||
+            isBayBlockedAt(targetStop, slot.bayId, finalEtaIso)) continue;
           candidates.push({
             candidateId: ['RELAY', targetStop.stopId, relay.vehicleId, finalEtaIso].join('|'),
             strategyType: 'FLEET_RELAY',
@@ -285,6 +288,7 @@ export class SolverService {
         crossDockArrivalIso: candidate.crossDockArrivalIso,
         reChillDurationMins: candidate.reChillDurationMins,
         relayVehicleId: candidate.relayVehicleId,
+        relayHandoverEtaIso: candidate.relayCandidate?.estimatedRendezvousEtaIso,
         rendezvousPoint: candidate.rendezvousPoint,
         plannedStopSequence: candidate.plannedStopSequence,
         plannedStopAppointments: candidate.plannedStopAppointments,
@@ -370,7 +374,7 @@ export class SolverService {
           (!stop.requiresReefer || item.isReeferEquipped) &&
           Date.parse(arrivalIso) >= Date.parse(item.windowStartIso) &&
           Date.parse(arrivalIso) < Date.parse(item.windowEndIso));
-        if (!slot) { feasible = false; break; }
+        if (!slot || isBayBlockedAt(stop, slot.bayId, arrivalIso)) { feasible = false; break; }
         appointments.push({ stopId: stop.stopId, hubId: stop.hubId, bayId: slot.bayId, arrivalIso });
         slots.push(slot);
         if (cursorMs > Date.parse(stop.windowEndIso)) { feasible = false; break; }

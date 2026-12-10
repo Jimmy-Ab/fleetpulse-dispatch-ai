@@ -48,6 +48,7 @@ export interface MitigationOption {
   crossDockArrivalIso?: string;
   reChillDurationMins?: number;
   relayVehicleId?: string;
+  relayHandoverEtaIso?: string;
   rendezvousPoint?: GeoPoint;
   plannedStopSequence?: string[];
   plannedStopAppointments?: PlannedStopAppointment[];

@@ -1,4 +1,4 @@
-import type { EtaNoticeDto, SagaStepResult } from '@fleetpulse/shared';
+import type { CorrectionNoticeDto, EtaNoticeDto, SagaStepResult } from '@fleetpulse/shared';
 
 export interface MessagingPort {
   dispatchStakeholderNotice(
@@ -7,5 +7,5 @@ export interface MessagingPort {
     notice: EtaNoticeDto,
   ): Promise<SagaStepResult>;
 
-  sendSupersedingCorrectionNotice(noticeId: string, reason: string): Promise<void>;
+  sendSupersedingCorrectionNotice(notice: CorrectionNoticeDto): Promise<void>;
 }

@@ -8,6 +8,7 @@ export interface InboundResponseWebhookDto {
 
 export interface ParsedInboundConstraint {
   shipmentId: string;
+  targetStopId?: string;
   blockedBayId?: string;
   suggestedBayId?: string;
   unavailableUntilIso?: string;

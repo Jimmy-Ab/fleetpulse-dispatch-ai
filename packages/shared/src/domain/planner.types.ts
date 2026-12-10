@@ -18,6 +18,7 @@ export interface MitigationCandidate {
   crossDockArrivalIso?: string;
   reChillDurationMins?: number;
   relayVehicleId?: string;
+  relayHandoverEtaIso?: string;
   rendezvousPoint?: GeoPoint;
   coldStorageHub?: ColdStorageHub;
   relayCandidate?: RelayCandidate;

@@ -70,6 +70,16 @@ export class FirestoreLedgerRepository implements LedgerRepository {
     return snapshot.exists ? (snapshot.data() as ExecutionLedgerEntry) : null;
   }
 
+  async claimEntry(entry: ExecutionLedgerEntry): Promise<boolean> {
+    const reference = this.firestore().collection(this.collection).doc(entry.idempotencyKey);
+    return this.firestore().runTransaction(async (transaction) => {
+      const existing = await transaction.get(reference);
+      if (existing.exists) return false;
+      transaction.create(reference, entry);
+      return true;
+    });
+  }
+
   async upsertEntry(entry: ExecutionLedgerEntry): Promise<void> {
     await this.firestore()
       .collection(this.collection)

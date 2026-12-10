@@ -57,6 +57,12 @@ export class InMemoryLedgerRepository implements LedgerRepository {
     return Promise.resolve(entry ? structuredClone(entry) : null);
   }
 
+  claimEntry(entry: ExecutionLedgerEntry): Promise<boolean> {
+    if (this.ledger.has(entry.idempotencyKey)) return Promise.resolve(false);
+    this.ledger.set(entry.idempotencyKey, structuredClone(entry));
+    return Promise.resolve(true);
+  }
+
   upsertEntry(entry: ExecutionLedgerEntry): Promise<void> {
     this.ledger.set(entry.idempotencyKey, structuredClone(entry));
     return Promise.resolve();

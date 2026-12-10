@@ -16,11 +16,10 @@ import {
   type DashboardKpiSummary,
   type PlanMitigationResponseDto,
   type ShipmentRecord,
-  type SimulateDisruptionRequestDto,
   type VehiclePositionUpdateDto,
 } from '@fleetpulse/shared';
 import { ApiAuthGuard } from '../../common/guards/api-auth.guard';
-import { NotImplementedFeatureError, OptimisticLockConflictError } from '../../common/errors/domain.exception';
+import { OptimisticLockConflictError } from '../../common/errors/domain.exception';
 import {
   SHIPMENT_REPOSITORY,
   type ShipmentRepository,
@@ -29,6 +28,10 @@ import { FsmService } from '../fsm/fsm.service';
 import { SolverService } from '../solver/solver.service';
 import { TelemetryService } from '../telemetry/telemetry.service';
 
+import { createHash } from 'node:crypto';
+import { ConflictException } from '@nestjs/common';
+import { SagaService } from '../saga/saga.service';
+
 @Controller('shipments')
 export class DispatchController {
   constructor(
@@ -36,6 +39,7 @@ export class DispatchController {
     private readonly fsmService: FsmService,
     private readonly telemetryService: TelemetryService,
     private readonly solverService: SolverService,
+    private readonly sagaService: SagaService,
   ) {}
 
   @Get()
@@ -148,26 +152,31 @@ export class DispatchController {
     return { shipmentId, workflowState: current.workflowState, riskReport, options };
   }
 
-  @Post(':id/approve')
-  @UseGuards(ApiAuthGuard)
-  approveMitigation(
-    @Param('id') _shipmentId: string,
+  async approveMitigation(
+    @Param('id') shipmentId: string,
     @Body() body: ApproveMitigationRequestDto,
   ): Promise<ShipmentRecord> {
-    ApproveMitigationRequestSchema.parse(body);
-    return Promise.reject(
-      new NotImplementedFeatureError('Approval execution workflow is scheduled for Phase 3'),
-    );
+    const request = ApproveMitigationRequestSchema.parse(body);
+    const shipment = await this.shipmentRepo.findById(shipmentId);
+    if (!shipment) throw new NotFoundException('Shipment ' + shipmentId + ' not found');
+    const option = shipment.mitigationOptions.find((item) => item.optionId === request.optionId && item.verifierPassed);
+    if (!option) throw new BadRequestException('Select a stored, verified mitigation option.');
+    if (shipment.workflowState === 'COMPLETED' && shipment.selectedOptionId === option.optionId) return shipment;
+    let executing = shipment;
+    let executionId = shipment.activeExecutionId;
+    if (shipment.workflowState === 'AWAITING_APPROVAL') {
+      executionId = createHash('sha256').update(shipmentId + ':' + shipment.version + ':' + option.optionId).digest('hex');
+      executing = await this.fsmService.transitionState(shipmentId, 'EXECUTING', 'Dispatcher approved a verified mitigation option', (latest) => {
+        if (latest.version !== shipment.version) throw new OptimisticLockConflictError('Shipment changed during approval', { expectedVersion: shipment.version, currentVersion: latest.version });
+        return { selectedOptionId: option.optionId, activeExecutionId: executionId };
+      });
+    } else if (shipment.workflowState !== 'EXECUTING' || shipment.selectedOptionId !== option.optionId || !executionId) {
+      throw new ConflictException('Shipment is not awaiting approval for this option.');
+    }
+    await this.sagaService.executeMitigation(executing, option, executionId);
+    const latest = await this.shipmentRepo.findById(shipmentId);
+    if (!latest) throw new NotFoundException('Shipment ' + shipmentId + ' not found after execution');
+    return latest;
   }
 
-  @Post(':id/simulate-disruption')
-  @UseGuards(ApiAuthGuard)
-  simulateDisruption(
-    @Param('id') _shipmentId: string,
-    @Body() _body: SimulateDisruptionRequestDto,
-  ): Promise<void> {
-    return Promise.reject(
-      new NotImplementedFeatureError('Chaos disruption simulator is scheduled for Phase 4'),
-    );
-  }
 }

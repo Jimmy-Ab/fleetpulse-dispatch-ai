@@ -4,6 +4,7 @@ export * from './domain/planner.types';
 export * from './validation/planner.schema';
 export * from './validation/resource.schema';
 export * from './validation/telemetry.schema';
+export * from './validation/webhook.schema';
 export * from './domain/saga.types';
 export * from './domain/fsm.transitions';
 export * from './events/sse.types';

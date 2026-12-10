@@ -4,5 +4,6 @@ export const LEDGER_REPOSITORY = Symbol('LEDGER_REPOSITORY');
 
 export interface LedgerRepository {
   findByIdempotencyKey(idempotencyKey: string): Promise<ExecutionLedgerEntry | null>;
+  claimEntry(entry: ExecutionLedgerEntry): Promise<boolean>;
   upsertEntry(entry: ExecutionLedgerEntry): Promise<void>;
 }

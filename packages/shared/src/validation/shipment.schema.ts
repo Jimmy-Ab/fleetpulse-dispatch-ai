@@ -51,6 +51,7 @@ export const MitigationOptionSchema = z.object({
   crossDockArrivalIso: z.string().datetime().optional(),
   reChillDurationMins: z.number().int().positive().optional(),
   relayVehicleId: z.string().min(1).optional(),
+  relayHandoverEtaIso: z.string().datetime().optional(),
   rendezvousPoint: GeoPointSchema.optional(),
   plannedStopSequence: z.array(z.string().min(1)).optional(),
   plannedStopAppointments: z.array(z.object({

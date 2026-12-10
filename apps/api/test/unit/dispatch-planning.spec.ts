@@ -83,7 +83,8 @@ describe('Dispatch planning workflow', () => {
     } as unknown as TelemetryService;
     const generateOptions = jest.fn(() => Promise.resolve([verifiedOption]));
     const solver = { generateMitigationOptions: generateOptions } as unknown as SolverService;
-    const controller = new DispatchController(repository, fsm, telemetry, solver);
+    const saga = { executeMitigation: jest.fn() };
+    const controller = new DispatchController(repository, fsm, telemetry, solver, saga as never);
 
     const result = await controller.planMitigation(shipmentFixture.shipmentId);
 

@@ -50,6 +50,10 @@ export interface RouteStop {
   serviceDurationMins?: number;
   /** Optional stored drive-time estimate from the preceding stop; live resequencing uses ROUTING_PORT. */
   estimatedTravelMinsFromPrevious?: number;
+  operationalConstraints?: {
+    blockedBays: Array<{ bayId: string; unavailableUntilIso?: string }>;
+    preferredBayId?: string;
+  };
   status: StopStatus;
 }
 
@@ -75,7 +79,25 @@ export interface ShipmentRecord {
   stops: RouteStop[];
   mitigationOptions: MitigationOption[];
   selectedOptionId?: string;
+  /** Stable identifier for an in-progress Saga retry. */
+  activeExecutionId?: string;
+  /** Operational contacts eligible to receive shipment notices and reply webhooks. */
+  stakeholderEmails?: string[];
   updatedAtIso: string;
+}
+
+export function isBayBlockedAt(
+  stop: RouteStop,
+  bayId: string,
+  arrivalIso: string,
+): boolean {
+  const arrivalMs = Date.parse(arrivalIso);
+  return stop.operationalConstraints?.blockedBays.some((block) => {
+    if (block.bayId !== bayId) return false;
+    if (!block.unavailableUntilIso) return true;
+    const unavailableUntilMs = Date.parse(block.unavailableUntilIso);
+    return !Number.isFinite(unavailableUntilMs) || arrivalMs < unavailableUntilMs;
+  }) ?? false;
 }
 
 export const MAX_VEHICLE_POSITION_AGE_MINS = 15;
