@@ -34,3 +34,11 @@ service-account*.json
 firestore-debug.log
 firebase-debug.log
 .firebase/
+
+# Browser-automation output from local UI checks
+.playwright-mcp/
+
+# Private hiring-process documents (kept locally, not published)
+docs/about-the-assignment-provider.md
+docs/interview-process.md
+docs/ai-automation-assignment.md
