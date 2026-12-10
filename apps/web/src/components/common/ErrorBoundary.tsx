@@ -29,9 +29,9 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   override render(): ReactNode {
     if (this.state.hasError) {
       return (
-        <div className="m-6 rounded-lg border border-rose-500/40 bg-rose-950/30 p-6 text-rose-200">
-          <h2 className="text-base font-semibold">Console Rendering Error</h2>
-          <p className="mt-2 text-sm text-rose-300">{this.state.message}</p>
+        <div className="banner crash tone-critical" role="alert">
+          <strong>The console could not render</strong>
+          <p>{this.state.message}</p>
         </div>
       );
     }

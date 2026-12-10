@@ -2,36 +2,39 @@ import { useEffect, useState } from 'react';
 import type { StreamEvent } from '@fleetpulse/shared';
 import { subscribeToShipmentStream } from '../services/sse-client';
 
+export type StreamStatus = 'idle' | 'connecting' | 'live' | 'reconnecting' | 'offline';
+
+const MAX_BUFFERED_EVENTS = 200;
+
 export function useShipmentStream(shipmentId: string | null): {
   events: StreamEvent[];
-  isConnected: boolean;
+  status: StreamStatus;
 } {
   const [events, setEvents] = useState<StreamEvent[]>([]);
-  const [isConnected, setIsConnected] = useState(false);
+  const [status, setStatus] = useState<StreamStatus>('idle');
 
   useEffect(() => {
+    setEvents([]);
     if (!shipmentId) {
-      setIsConnected(false);
+      setStatus('idle');
       return;
     }
-
-    setEvents([]);
-    setIsConnected(true);
+    setStatus('connecting');
 
     const unsubscribe = subscribeToShipmentStream(shipmentId, {
+      onOpen: () => setStatus('live'),
       onEvent: (event) => {
-        setEvents((prev) => [...prev, event]);
+        setStatus('live');
+        if (event.type === 'HEARTBEAT') return;
+        setEvents((prev) => [...prev, event].slice(-MAX_BUFFERED_EVENTS));
       },
-      onError: () => {
-        setIsConnected(false);
-      },
+      onError: (closed) => setStatus(closed ? 'offline' : 'reconnecting'),
     });
 
     return () => {
       unsubscribe();
-      setIsConnected(false);
     };
   }, [shipmentId]);
 
-  return { events, isConnected };
+  return { events, status };
 }
