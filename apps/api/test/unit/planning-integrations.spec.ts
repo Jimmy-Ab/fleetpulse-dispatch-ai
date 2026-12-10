@@ -15,6 +15,7 @@ function baseConfig(): AppConfig {
     port: 3001,
     logLevel: 'error',
     corsOrigins: [],
+    demo: { seedShipment: false },
     security: { webhookHmacSecret: 'test-secret-at-least-16-chars' },
     firestore: { mode: 'memory', projectId: 'test-project' },
     ai: { geminiApiKey: 'test-gemini-key', geminiModel: 'gemini-2.5-flash' },

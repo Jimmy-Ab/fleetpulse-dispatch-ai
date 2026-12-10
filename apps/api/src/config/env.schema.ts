@@ -36,6 +36,8 @@ export const EnvSchema = z
     GOOGLE_CALENDAR_REEFER_BAY_IDS: z.string().optional(),
     CROSS_DOCK_MAX_DETOUR_KM: z.coerce.number().min(1).max(250).default(50),
 
+    DEMO_SEED_SHIPMENT: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
+
     EMAIL_PROVIDER: EmailProviderSchema.default('console'),
     SENDGRID_API_KEY: z.string().optional(),
     EMAIL_FROM_ADDRESS: z.string().email().default('dispatch@example.com'),
@@ -109,6 +111,10 @@ export const EnvSchema = z
           message: 'Wildcard CORS origins are not allowed in production',
         });
       }
+    }
+
+    if (env.NODE_ENV === 'production' && env.DEMO_SEED_SHIPMENT) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['DEMO_SEED_SHIPMENT'], message: 'DEMO_SEED_SHIPMENT must be disabled in production' });
     }
 
     if (env.FIRESTORE_MODE === 'emulator' && !env.FIRESTORE_EMULATOR_HOST) {

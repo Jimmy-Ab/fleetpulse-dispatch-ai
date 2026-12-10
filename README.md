@@ -9,20 +9,32 @@ Disruption Recovery & Cold-Chain Logistics engine engineered for GCP Always Free
 - `apps/web` (`@fleetpulse/web`): React 18 + Vite + Tailwind CSS Dispatcher Console with typed REST and SSE clients.
 - `docs/`: Architecture and configuration guides ([ARCHITECTURE.md](docs/ARCHITECTURE.md), [CONFIGURATION.md](docs/CONFIGURATION.md)).
 
-## Quickstart
+## Docker Quickstart
+
+Requires Docker Desktop (or another Docker Engine with Compose v2). The default stack uses in-memory persistence and seeds one demo shipment; no cloud credentials are needed to open the console.
 
 ```bash
-# 1. Install workspace dependencies
+cp apps/api/.env.example apps/api/.env
+docker compose up --build
+```
+
+Open [http://localhost:8080](http://localhost:8080). The API health endpoint is [http://localhost:3001/api/health](http://localhost:3001/api/health). Stop the stack with `docker compose down`. Set `DEMO_SEED_SHIPMENT=false` in `apps/api/.env` to disable the demo record.
+
+For Firestore emulator testing, start the emulator override (it sets `FIRESTORE_MODE=emulator` and configures the API connection automatically):
+
+```bash
+docker compose -f compose.yaml -f compose.firestore.yaml up --build
+```
+
+The emulator is available on port `8081` from the host. The API dashboard can load without provider keys; AI planning and live routing/weather integrations require their corresponding keys. The sample dispatcher key is `dev-dispatcher-key`; use it only locally.
+
+## Developer Quickstart
+
+```bash
 npm install
-
-# 2. Build shared contracts first
 npm run build:shared
-
-# 3. Copy environment templates
 cp apps/api/.env.example apps/api/.env
 cp apps/web/.env.example apps/web/.env
-
-# 4. Run checks
 npm run typecheck
 npm run lint
 npm run test

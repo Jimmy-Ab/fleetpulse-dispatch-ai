@@ -4,7 +4,7 @@ FROM node:20-alpine AS builder
 WORKDIR /app
 
 COPY package.json package-lock.json* tsconfig.base.json ./
-COPY packages/shared/package.json packages/shared/tsconfig.json ./packages/shared/
+COPY packages/shared/package.json packages/shared/tsconfig.json packages/shared/tsconfig.build.json ./packages/shared/
 COPY apps/api/package.json apps/api/tsconfig.json apps/api/tsconfig.build.json apps/api/nest-cli.json ./apps/api/
 
 RUN npm ci --workspace=@fleetpulse/shared --workspace=@fleetpulse/api
@@ -16,7 +16,7 @@ RUN npm run build --workspace=@fleetpulse/shared && npm run build --workspace=@f
 
 FROM node:20-alpine AS runner
 
-ENV NODE_ENV=production
+ENV NODE_ENV=production PORT=8080
 WORKDIR /app
 
 COPY package.json package-lock.json* ./

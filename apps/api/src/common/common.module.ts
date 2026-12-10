@@ -10,6 +10,7 @@ import { ApiAuthGuard } from './guards/api-auth.guard';
 import { WebhookSignatureGuard } from './guards/webhook-signature.guard';
 import { FirestoreProvider } from './persistence/firestore.provider';
 import { InMemoryLedgerRepository, InMemoryShipmentRepository } from './persistence/in-memory.repositories';
+import { DemoSeedService } from './persistence/demo-seed.service';
 import { LEDGER_REPOSITORY } from './persistence/ledger.repository';
 import { SHIPMENT_REPOSITORY } from './persistence/shipment.repository';
 
@@ -17,6 +18,7 @@ import { SHIPMENT_REPOSITORY } from './persistence/shipment.repository';
 @Module({
   providers: [
     StructuredLoggerService,
+    DemoSeedService,
     ApiAuthGuard,
     WebhookSignatureGuard,
     FirestoreProvider,

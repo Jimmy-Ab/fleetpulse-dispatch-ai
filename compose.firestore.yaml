@@ -1,0 +1,24 @@
+services:
+  firestore:
+    image: gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators
+    command: gcloud emulators firestore start --host-port=0.0.0.0:8080 --project=fleetpulse-local
+    ports:
+      - ${FIRESTORE_PORT:-8081}:8080
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD, python3, -c, "import socket; s=socket.create_connection(('127.0.0.1',8080),3); s.close()"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+      start_period: 15s
+
+  api:
+    env_file:
+      - path: ./apps/api/.env
+        required: false
+    environment:
+      FIRESTORE_MODE: emulator
+      FIRESTORE_EMULATOR_HOST: firestore:8080
+    depends_on:
+      firestore:
+        condition: service_healthy

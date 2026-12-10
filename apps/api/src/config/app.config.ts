@@ -33,6 +33,9 @@ export interface AppConfig {
     bayCalendarMap: Record<string, string>;
     reeferBayIds: Set<string>;
   };
+  demo: {
+    seedShipment: boolean;
+  };
   messaging: {
     provider: ValidatedEnv['EMAIL_PROVIDER'];
     sendgridApiKey?: string;
@@ -105,6 +108,7 @@ export function loadAppConfig(sourceEnv: Record<string, string | undefined> = pr
       bayCalendarMap: parseBayCalendarMap(env.GOOGLE_CALENDAR_BAY_MAP),
       reeferBayIds: new Set((env.GOOGLE_CALENDAR_REEFER_BAY_IDS ?? '').split(',').map((id) => id.trim()).filter(Boolean)),
     },
+    demo: { seedShipment: env.DEMO_SEED_SHIPMENT },
     messaging: {
       provider: env.EMAIL_PROVIDER,
       sendgridApiKey: env.SENDGRID_API_KEY,

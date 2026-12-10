@@ -1,12 +1,13 @@
 # Configuration & Environment Guide
 
-All API environment variables are validated at startup via Zod (`apps/api/src/config/env.schema.ts`). Google Calendar uses Application Default Credentials with the `calendar.events.readonly` scope; grant the runtime identity access to each configured bay calendar. Local development can use ADC without committing service-account keys. Planning requires `GEMINI_API_KEY` at request time. Configure hub-qualified keys such as `BOLE:BAY_2` and explicitly mark reefer bays so incompatible bays are never offered. Invalid or missing production configuration causes immediate fail-fast exit. `FIRESTORE_MODE=memory` selects in-process repositories; `emulator` and `firestore` select Firestore-backed repositories, with shipment writes protected by Firestore transactions. Corridor evaluation requires an OpenWeather key. OpenRouteService is used to route shipments with fewer than three stored waypoints when its key is configured; otherwise telemetry falls back to stored points and reference segment durations.
+All API environment variables are validated at startup via Zod (`apps/api/src/config/env.schema.ts`). Google Calendar uses Application Default Credentials with the `calendar.events` scope; grant the runtime identity access to each configured bay calendar. Local development can use ADC without committing service-account keys. Planning requires `GEMINI_API_KEY` at request time. Configure hub-qualified keys such as `BOLE:BAY_2` and explicitly mark reefer bays so incompatible bays are never offered. Invalid or missing production configuration causes immediate fail-fast exit. `FIRESTORE_MODE=memory` selects in-process repositories; `emulator` and `firestore` select Firestore-backed repositories, with shipment writes protected by Firestore transactions. Corridor evaluation requires an OpenWeather key. OpenRouteService is used to route shipments with fewer than three stored waypoints when its key is configured; otherwise telemetry falls back to stored points and reference segment durations.
 
 ## Backend Environment Variables (`apps/api/.env`)
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
 | `NODE_ENV` | No | `development` | `development`, `test`, or `production` |
+| `DEMO_SEED_SHIPMENT` | No | `false` | Inserts a local cold-chain demo shipment at startup; forbidden in production |
 | `PORT` | No | `3001` | HTTP listen port (`8080` injected automatically on Cloud Run) |
 | `LOG_LEVEL` | No | `info` | `debug`, `info`, `warn`, or `error` |
 | `CORS_ORIGINS` | No | `http://localhost:5173` | Comma-separated allowed browser origins |

@@ -21,7 +21,10 @@
     "format:check": "prettier --check \"**/*.{ts,tsx,js,mjs,json,md,css}\"",
     "typecheck": "npm run typecheck --workspace=@fleetpulse/shared && npm run typecheck --workspace=@fleetpulse/api && npm run typecheck --workspace=@fleetpulse/web",
     "test": "npm run test --workspace=@fleetpulse/shared && npm run test --workspace=@fleetpulse/api && npm run test --workspace=@fleetpulse/web",
-    "eval:scenarios": "npm run eval:scenarios --workspace=@fleetpulse/api"
+    "eval:scenarios": "npm run eval:scenarios --workspace=@fleetpulse/api",
+    "docker:up": "docker compose up --build",
+    "docker:down": "docker compose down",
+    "docker:logs": "docker compose logs -f"
   },
   "devDependencies": {
     "@eslint/js": "^9.22.0",
