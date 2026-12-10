@@ -1,5 +1,5 @@
 # Multi-stage Dockerfile for Google Cloud Run Always Free Tier (Node 20 Alpine)
-FROM node:20-alpine AS builder
+FROM node:22-alpine AS builder
 
 WORKDIR /app
 
@@ -14,7 +14,7 @@ COPY apps/api/src ./apps/api/src
 
 RUN npm run build --workspace=@fleetpulse/shared && npm run build --workspace=@fleetpulse/api
 
-FROM node:20-alpine AS runner
+FROM node:22-alpine AS runner
 
 ENV NODE_ENV=production PORT=8080
 WORKDIR /app
