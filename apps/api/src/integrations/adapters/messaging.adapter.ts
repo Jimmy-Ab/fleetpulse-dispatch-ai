@@ -24,8 +24,9 @@ export class MessagingAdapter implements MessagingPort {
       `Shipment ${notice.shipmentId} update`,
       `Proposed ETA: ${notice.proposedEtaIso}`,
       notice.assignedBayId ? `Assigned bay: ${notice.assignedBayId}` : undefined,
-      `Reply with this action token to update the plan: ${notice.actionToken}`,
-    ].filter(Boolean).join('\n');
+      ...(notice.driverInstructions?.length ? ['', 'Route instructions:', ...notice.driverInstructions] : []),
+      notice.actionToken ? `Reply with this action token to update the plan: ${notice.actionToken}` : undefined,
+    ].filter((line) => line !== undefined).join('\n');
     const reference = await this.send(recipient, notice.subject, body, idempotencyKey, notice.shipmentId);
     return {
       stepOrder: 0, toolName: 'dispatchStakeholderNotice', idempotencyKey, status: 'SUCCEEDED',
@@ -86,7 +87,7 @@ export class MessagingAdapter implements MessagingPort {
     }
     if (response.status !== 202) {
       throw new ExternalIntegrationError('SendGrid rejected the stakeholder notice', {
-        provider: 'sendgrid', shipmentId, status: response.status,
+        provider: 'sendgrid', shipmentId, status: response.status, retryable: isDefiniteRefusal(response.status),
       });
     }
     return response.headers.get('x-message-id') ?? idempotencyKey;
@@ -123,10 +124,15 @@ export class MessagingAdapter implements MessagingPort {
     }
     if (!response.ok) {
       throw new ExternalIntegrationError('Gmail rejected the stakeholder notice', {
-        provider: 'gmail', shipmentId, status: response.status,
+        provider: 'gmail', shipmentId, status: response.status, retryable: isDefiniteRefusal(response.status),
       });
     }
     const result = await response.json() as { id?: unknown };
     return typeof result.id === 'string' ? result.id : `gmail-${shipmentId}`;
   }
+}
+
+/** A 429 or 5xx response means the provider did not accept the message, so resending cannot duplicate it. */
+function isDefiniteRefusal(status: number): boolean {
+  return status === 429 || status >= 500;
 }

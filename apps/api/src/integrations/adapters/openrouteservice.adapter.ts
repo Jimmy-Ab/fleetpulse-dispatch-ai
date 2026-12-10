@@ -31,7 +31,7 @@ export class OpenRouteServiceAdapter implements RoutingPort {
       );
     }
     const count = Math.max(3, Math.min(5, Math.trunc(sampleCount)));
-    const endpoint = 'https://api.openrouteservice.org/v2/directions/driving-hgv/geojson';
+    const endpoint = 'https://api.heigit.org/openrouteservice/v2/directions/driving-hgv/geojson';
 
     let response: Response;
     try {

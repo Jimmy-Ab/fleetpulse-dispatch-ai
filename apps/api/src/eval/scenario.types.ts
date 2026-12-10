@@ -25,7 +25,8 @@ export interface EvalScenarioResult {
   scenarioId: string;
   passed: boolean;
   expectedTerminalState: WorkflowState;
-  actualTerminalState: WorkflowState;
+  /** 'ERROR' when the scenario threw before reaching a terminal state. */
+  actualTerminalState: WorkflowState | 'ERROR';
   checks: {
     zeroBayDoubleBookings: boolean;
     thermalSafetyCompliance: boolean;

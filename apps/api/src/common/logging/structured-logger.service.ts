@@ -1,7 +1,12 @@
 import { Inject, Injectable, type LoggerService } from '@nestjs/common';
 import { APP_CONFIG, type AppConfig } from '../../config/app.config';
 
-const REDACTED_KEYS = new Set(['authorization', 'x-api-key', 'apikey', 'secret', 'token']);
+const SENSITIVE_KEY_PARTS = ['authorization', 'apikey', 'secret', 'token', 'password', 'credential'];
+
+function isSensitiveKey(key: string): boolean {
+  const normalized = key.toLowerCase().replace(/[_-]/g, '');
+  return SENSITIVE_KEY_PARTS.some((part) => normalized.includes(part));
+}
 
 @Injectable()
 export class StructuredLoggerService implements LoggerService {
@@ -56,13 +61,23 @@ export class StructuredLoggerService implements LoggerService {
   }
 
   private redactObject(input: Record<string, unknown>): Record<string, unknown> {
+    return this.redactValue(input, new WeakSet<object>(), 0) as Record<string, unknown>;
+  }
+
+  private redactValue(value: unknown, seen: WeakSet<object>, depth: number): unknown {
+    if (depth > 6 || value === null || typeof value !== 'object') {
+      return value;
+    }
+    if (seen.has(value)) {
+      return '[REDACTED]';
+    }
+    seen.add(value);
+    if (Array.isArray(value)) {
+      return value.map((item) => this.redactValue(item, seen, depth + 1));
+    }
     const clean: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(input)) {
-      if (REDACTED_KEYS.has(key.toLowerCase())) {
-        clean[key] = '[REDACTED]';
-      } else {
-        clean[key] = value;
-      }
+    for (const [key, nested] of Object.entries(value)) {
+      clean[key] = isSensitiveKey(key) ? '[REDACTED]' : this.redactValue(nested, seen, depth + 1);
     }
     return clean;
   }

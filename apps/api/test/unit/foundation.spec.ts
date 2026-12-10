@@ -1,4 +1,6 @@
 import { Test } from '@nestjs/testing';
+import { z } from 'zod';
+import { AllExceptionsFilter } from '../../src/common/errors/all-exceptions.filter';
 import { AppModule } from '../../src/app.module';
 import { loadAppConfig } from '../../src/config/app.config';
 import {
@@ -13,13 +15,16 @@ import {
   OptimisticLockConflictError,
 } from '../../src/common/errors/domain.exception';
 import { InMemoryShipmentRepository } from '../../src/common/persistence/in-memory.repositories';
+import { hashPassword } from '../../src/common/auth/password.util';
+
+const PROD_USERS = JSON.stringify([{ username: 'amina', displayName: 'Amina T.', role: 'DISPATCHER', passwordHash: hashPassword('correct horse battery') }]);
 
 describe('Backend architectural foundation', () => {
   it('validates environment configuration with safe development defaults', () => {
     const config = loadAppConfig({ NODE_ENV: 'test', FIRESTORE_MODE: 'memory' });
     expect(config.port).toBe(3001);
     expect(config.firestore.mode).toBe('memory');
-    expect(config.ai.geminiModel).toBe('gemini-2.5-flash');
+    expect(config.ai.geminiModel).toBe('gemini-3.5-flash-lite');
   });
 
   it('rejects insecure production configuration at startup', () => {
@@ -66,9 +71,11 @@ describe('Backend architectural foundation', () => {
       GOOGLE_CALENDAR_REEFER_BAY_IDS: 'BOLE:BAY_2',
       WEBHOOK_HMAC_SECRET: 'secure-hmac-secret-that-is-long-enough',
       DISPATCHER_API_KEY: 'a'.repeat(32),
+      DISPATCHER_USERS: PROD_USERS,
       CORS_ORIGINS: 'https://dispatch.example.com',
     });
     expect(config.firestore.mode).toBe('firestore');
+    expect(config.auth.users.map((user) => user.username)).toEqual(['amina']);
     expect(config.calendar.reeferBayIds.has('BOLE:BAY_2')).toBe(true);
   });
 
@@ -85,7 +92,7 @@ describe('Backend architectural foundation', () => {
     );
     expect(() =>
       loadAppConfig({ GOOGLE_CALENDAR_ENABLED: 'true', GOOGLE_CALENDAR_BAY_MAP: '{bad json}' }),
-    ).toThrow();
+    ).toThrow(/GOOGLE_CALENDAR_BAY_MAP must be a JSON object/);
   });
 
   it('produces deterministic SHA-256 idempotency keys and verifiable HMAC tokens', () => {
@@ -157,5 +164,25 @@ describe('Backend architectural foundation', () => {
     );
 
     await moduleRef.close();
+  });
+
+  it('returns validation failures as a 400 envelope without the rejected input', () => {
+    const parsed = z.object({ optionId: z.string() }).safeParse({});
+    expect(parsed.success).toBe(false);
+    if (parsed.success) return;
+    const json = jest.fn();
+    const filter = new AllExceptionsFilter({ warn: jest.fn(), error: jest.fn() } as never);
+    filter.catch(parsed.error, {
+      switchToHttp: () => ({
+        getResponse: () => ({ status: () => ({ json }) }),
+        getRequest: () => ({ headers: {}, url: '/api/shipments/SHIP-1/plan' }),
+      }),
+    } as never);
+    expect(json).toHaveBeenCalledWith(expect.objectContaining({
+      statusCode: 400,
+      errorCode: 'VALIDATION_ERROR',
+      message: 'Request validation failed',
+    }));
+    expect(JSON.stringify(json.mock.calls[0][0])).not.toContain('received');
   });
 });

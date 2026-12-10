@@ -17,7 +17,7 @@ async function bootstrap(): Promise<void> {
   app.enableCors({
     origin: config.corsOrigins,
     methods: ['GET', 'POST', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'x-api-key', 'x-correlation-id', 'x-fleetpulse-action-token'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'x-api-key', 'x-correlation-id', 'x-fleetpulse-action-token'],
   });
   app.setGlobalPrefix('api');
   app.useGlobalFilters(new AllExceptionsFilter(logger));

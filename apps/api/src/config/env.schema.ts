@@ -16,13 +16,14 @@ export const EnvSchema = z
       .min(16)
       .default('dev-only-insecure-hmac-secret-change-in-prod'),
     DISPATCHER_API_KEY: z.string().optional(),
+    DISPATCHER_USERS: z.string().optional(),
 
     FIRESTORE_MODE: FirestoreModeSchema.default('memory'),
     GCP_PROJECT_ID: z.string().min(1).default('fleetpulse-dev-project'),
     FIRESTORE_EMULATOR_HOST: z.string().optional(),
 
     GEMINI_API_KEY: z.string().optional(),
-    GEMINI_MODEL: z.string().min(1).default('gemini-2.5-flash'),
+    GEMINI_MODEL: z.string().min(1).default('gemini-3.5-flash-lite'),
 
     OPENROUTESERVICE_API_KEY: z.string().optional(),
     OPENWEATHERMAP_API_KEY: z.string().optional(),
@@ -37,6 +38,9 @@ export const EnvSchema = z
     CROSS_DOCK_MAX_DETOUR_KM: z.coerce.number().min(1).max(250).default(50),
 
     DEMO_SEED_SHIPMENT: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
+
+    AUTOPILOT_MINOR_CHANGES: z.enum(['true', 'false']).default('true').transform((value) => value === 'true'),
+    MONITORING_SCAN_INTERVAL_MINUTES: z.coerce.number().int().min(0).max(1440).default(15),
 
     EMAIL_PROVIDER: EmailProviderSchema.default('console'),
     SENDGRID_API_KEY: z.string().optional(),

@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import type { ApiErrorEnvelope } from '@fleetpulse/shared';
 import type { Request, Response } from 'express';
+import { ZodError } from 'zod';
 import { DomainException } from './domain.exception';
 import { StructuredLoggerService } from '../logging/structured-logger.service';
 
@@ -33,6 +34,21 @@ export class AllExceptionsFilter implements ExceptionFilter {
       errorCode = exception.errorCode;
       message = exception.message;
       details = exception.details;
+    } else if (exception instanceof ZodError) {
+      statusCode = HttpStatus.BAD_REQUEST;
+      errorCode = 'VALIDATION_ERROR';
+      message = 'Request validation failed';
+      details = {
+        issues: exception.issues.map((issue) => ({
+          path: issue.path.map(String).join('.'),
+          code: issue.code,
+        })),
+      };
+      this.logger.warn('Request validation failed', {
+        correlationId,
+        path: request.url,
+        issueCount: exception.issues.length,
+      });
     } else if (exception instanceof HttpException) {
       statusCode = exception.getStatus();
       errorCode = `HTTP_${statusCode}`;

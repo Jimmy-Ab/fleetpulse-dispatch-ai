@@ -2,10 +2,11 @@ import {
   BadRequestException,
   Body,
   Controller,
+  ForbiddenException,
   Get,
   Inject,
+  Query,
   NotFoundException,
-  ServiceUnavailableException,
   Param,
   Post,
   UseGuards,
@@ -14,51 +15,74 @@ import {
   ApproveMitigationRequestSchema,
   SimulateDisruptionRequestSchema,
   VehiclePositionUpdateSchema,
+  summarizeOperationalKpis,
   type ApproveMitigationRequestDto,
+  type SessionUser,
+  type ShipmentHistoryResponseDto,
   type SimulateDisruptionRequestDto,
-  type CorridorRiskReport,
+  type BayScheduleResponseDto,
   type DashboardKpiSummary,
   type PlanMitigationResponseDto,
   type ShipmentRecord,
+  type SimulatedReplyTokenResponseDto,
   type VehiclePositionUpdateDto,
 } from '@fleetpulse/shared';
-import { ApiAuthGuard } from '../../common/guards/api-auth.guard';
-import { OptimisticLockConflictError } from '../../common/errors/domain.exception';
+import { ANY_SIGNED_IN, ApiAuthGuard, CurrentUser, Roles } from '../../common/guards/api-auth.guard';
+import { EVENT_LOG_REPOSITORY, type EventLogRepository } from '../../common/persistence/event-log.repository';
+import { signActionToken } from '../../common/crypto/idempotency.util';
+import { APP_CONFIG, type AppConfig } from '../../config/app.config';
 import {
   SHIPMENT_REPOSITORY,
   type ShipmentRepository,
 } from '../../common/persistence/shipment.repository';
-import { FsmService } from '../fsm/fsm.service';
-import { SolverService } from '../solver/solver.service';
 import { TelemetryService } from '../telemetry/telemetry.service';
-
-import { createHash } from 'node:crypto';
-import { ConflictException } from '@nestjs/common';
-import { SagaService } from '../saga/saga.service';
+import { SolverService } from '../solver/solver.service';
+import { MitigationWorkflowService } from './mitigation-workflow.service';
 
 @Controller('shipments')
 export class DispatchController {
   constructor(
     @Inject(SHIPMENT_REPOSITORY) private readonly shipmentRepo: ShipmentRepository,
-    private readonly fsmService: FsmService,
     private readonly telemetryService: TelemetryService,
-    private readonly solverService: SolverService,
-    private readonly sagaService: SagaService,
+    private readonly workflow: MitigationWorkflowService,
+    private readonly solver: SolverService,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
+    @Inject(EVENT_LOG_REPOSITORY) private readonly eventLog: EventLogRepository,
   ) {}
 
   @Get()
+  @UseGuards(ApiAuthGuard)
+  @Roles(...ANY_SIGNED_IN)
   async listShipments(): Promise<ShipmentRecord[]> {
     return this.shipmentRepo.listAll();
   }
 
   @Get('kpis')
-  getKpiSummary(): DashboardKpiSummary {
-    return {
-      activeShipments: 0,
-      atRiskColdChainValueUsd: 0,
-      bayConflictsPrevented: 0,
-      slaPreservationRatePct: 100,
-    };
+  @UseGuards(ApiAuthGuard)
+  @Roles(...ANY_SIGNED_IN)
+  async getKpiSummary(): Promise<DashboardKpiSummary> {
+    return summarizeOperationalKpis(await this.shipmentRepo.listAll());
+  }
+
+  /** Read-only bay timeline at the shipment's remaining hubs; guarded because it spends calendar API quota. */
+  @Get(':id/bay-schedule')
+  @UseGuards(ApiAuthGuard)
+  @Roles(...ANY_SIGNED_IN)
+  async getBaySchedule(@Param('id') shipmentId: string): Promise<BayScheduleResponseDto> {
+    const shipment = await this.shipmentRepo.findById(shipmentId);
+    if (!shipment) throw new NotFoundException(`Shipment ${shipmentId} not found`);
+    return { shipmentId, hubs: await this.solver.getBaySchedule(shipment) };
+  }
+
+  /** Stored activity for the history page, oldest first. */
+  @Get(':id/history')
+  @UseGuards(ApiAuthGuard)
+  @Roles(...ANY_SIGNED_IN)
+  async getHistory(@Param('id') shipmentId: string, @Query('limit') limit?: string): Promise<ShipmentHistoryResponseDto> {
+    if (!(await this.shipmentRepo.findById(shipmentId))) throw new NotFoundException(`Shipment ${shipmentId} not found`);
+    const parsed = Number.parseInt(limit ?? '', 10);
+    const bounded = Number.isFinite(parsed) ? Math.min(Math.max(parsed, 1), 500) : 500;
+    return { shipmentId, events: await this.eventLog.listForShipment(shipmentId, bounded) };
   }
 
   @Post(':id/telemetry')
@@ -73,156 +97,53 @@ export class DispatchController {
 
   @Post(':id/plan')
   @UseGuards(ApiAuthGuard)
-  async planMitigation(@Param('id') shipmentId: string): Promise<PlanMitigationResponseDto> {
-    const shipment = await this.shipmentRepo.findById(shipmentId);
-    if (!shipment) throw new NotFoundException(`Shipment ${shipmentId} not found`);
-    if (shipment.workflowState !== 'MONITORING') {
-      throw new BadRequestException('Mitigation planning is only allowed from MONITORING');
-    }
-
-    const riskReport = await this.telemetryService.evaluateCorridorRisk(shipment);
-    let current = await this.fsmService.transitionState(
-      shipmentId,
-      'RISK_EVALUATED',
-      'Corridor risk evaluated',
-      (latest) => {
-        if (latest.version !== shipment.version) {
-          throw new OptimisticLockConflictError('Shipment changed while corridor risk was evaluated', {
-            expectedVersion: shipment.version, currentVersion: latest.version,
-          });
-        }
-        return {};
-      },
-    );
-    if (!riskReport.requiresMitigation) {
-      current = await this.fsmService.transitionState(
-        shipmentId,
-        'MONITORING',
-        'Risk is below the mitigation threshold',
-      );
-      return { shipmentId, workflowState: current.workflowState, riskReport, options: [] };
-    }
-
-    current = await this.fsmService.transitionState(
-      shipmentId,
-      'MITIGATION_PLANNED',
-      'Risk requires mitigation planning',
-    );
-    const plannedShipment = current;
-    let options;
-    try {
-      options = await this.solverService.generateMitigationOptions(plannedShipment, riskReport);
-    } catch (error) {
-      const latest = await this.shipmentRepo.findById(shipmentId);
-      if (latest?.workflowState === 'MITIGATION_PLANNED' && latest.version === plannedShipment.version) {
-        await this.fsmService.transitionState(
-          shipmentId,
-          'MONITORING',
-          'Planning failed; shipment returned to monitoring for retry',
-          () => ({ mitigationOptions: [] }),
-        );
-      }
-      throw error;
-    }
-
-    if (options.length === 0) {
-      current = await this.fsmService.transitionState(
-        shipmentId,
-        'MONITORING',
-        'No verified bay mitigation is currently available',
-        () => ({ mitigationOptions: [] }),
-      );
-      return { shipmentId, workflowState: current.workflowState, riskReport, options };
-    }
-
-    current = await this.fsmService.transitionState(
-      shipmentId,
-      'VERIFIED',
-      'Policy verifier accepted the generated options',
-      (latest) => {
-        if (latest.version !== plannedShipment.version) {
-          throw new OptimisticLockConflictError('Shipment changed while mitigation options were generated', {
-            expectedVersion: plannedShipment.version, currentVersion: latest.version,
-          });
-        }
-        return { mitigationOptions: options };
-      },
-    );
-    current = await this.fsmService.transitionState(
-      shipmentId,
-      'AWAITING_APPROVAL',
-      'Verified options require dispatcher approval',
-    );
-    return { shipmentId, workflowState: current.workflowState, riskReport, options };
+  planMitigation(@Param('id') shipmentId: string): Promise<PlanMitigationResponseDto> {
+    return this.workflow.planMitigation(shipmentId);
   }
 
   @Post(':id/simulate-disruption')
   @UseGuards(ApiAuthGuard)
-  async simulateDisruption(@Param('id') shipmentId: string, @Body() body: SimulateDisruptionRequestDto): Promise<PlanMitigationResponseDto> {
-    const request = SimulateDisruptionRequestSchema.parse(body);
-    const shipment = await this.shipmentRepo.findById(shipmentId);
-    if (!shipment) throw new NotFoundException('Shipment ' + shipmentId + ' not found');
-    if (shipment.workflowState !== 'MONITORING') throw new ConflictException('Disruption simulation requires a shipment in MONITORING.');
-    if (request.scenario === 'SIMULATED_API_FAILURE') throw new ServiceUnavailableException('Simulated provider failure. No shipment changes were made.');
-    const baseRisk = await this.telemetryService.evaluateCorridorRisk(shipment);
-    const delayMins = request.delayMinutes ?? (request.scenario === 'CORRIDOR_FLASH_FLOOD' ? 75 : 45);
-    const riskReport: CorridorRiskReport = { ...baseRisk, projectedTotalDelayMins: baseRisk.projectedTotalDelayMins + delayMins, projectedExcursionDeltaMins: baseRisk.projectedExcursionDeltaMins + (shipment.coldChain.isColdChain ? delayMins : 0), overallRisk: delayMins >= 60 ? 'HIGH' : 'MEDIUM', requiresMitigation: true };
-    let outageStopId: string | undefined;
-    if (request.scenario === 'PRIMARY_REEFER_BAY_OUTAGE') {
-      const stop = shipment.stops.find((item) => ['PENDING', 'EN_ROUTE'].includes(item.status) && (request.affectedBayId ? item.assignedBayId === request.affectedBayId : Boolean(item.assignedBayId)));
-      if (!stop) throw new BadRequestException('Choose an assigned bay at a pending stop to simulate an outage.');
-      outageStopId = stop.stopId;
-    }
-    await this.fsmService.transitionState(shipmentId, 'RISK_EVALUATED', 'Dispatcher launched a disruption simulation', (latest) => {
-      if (latest.version !== shipment.version) throw new OptimisticLockConflictError('Shipment changed before disruption simulation', { expectedVersion: shipment.version, currentVersion: latest.version });
-      if (!outageStopId) return {};
-      return { stops: latest.stops.map((stop) => stop.stopId === outageStopId ? { ...stop, operationalConstraints: { blockedBays: [...(stop.operationalConstraints?.blockedBays ?? []), { bayId: request.affectedBayId ?? stop.assignedBayId! }] } } : stop) };
-    });
-    const planned = await this.fsmService.transitionState(shipmentId, 'MITIGATION_PLANNED', 'Generating plans for the simulated disruption');
-    let options;
-    try {
-      options = await this.solverService.generateMitigationOptions(planned, riskReport);
-    } catch (error) {
-      const latest = await this.shipmentRepo.findById(shipmentId);
-      if (latest?.workflowState === 'MITIGATION_PLANNED' && latest.version === planned.version) {
-        await this.fsmService.transitionState(shipmentId, 'MONITORING', 'Simulation planning failed; shipment returned to monitoring', () => ({ mitigationOptions: [] }));
-      }
-      throw error;
-    }
-    if (options.length === 0) {
-      const current = await this.fsmService.transitionState(shipmentId, 'MONITORING', 'No safe option is available for the simulated disruption', () => ({ mitigationOptions: [] }));
-      return { shipmentId, workflowState: current.workflowState, riskReport, options };
-    }
-    const verified = await this.fsmService.transitionState(shipmentId, 'VERIFIED', 'Simulated options passed policy verification', () => ({ mitigationOptions: options }));
-    const current = await this.fsmService.transitionState(shipmentId, 'AWAITING_APPROVAL', 'Simulated options are ready for dispatcher review');
-    return { shipmentId, workflowState: current.workflowState, riskReport, options: verified.mitigationOptions };
+  simulateDisruption(@Param('id') shipmentId: string, @Body() body: SimulateDisruptionRequestDto): Promise<PlanMitigationResponseDto> {
+    return this.workflow.simulateDisruption(shipmentId, SimulateDisruptionRequestSchema.parse(body));
   }
 
-  async approveMitigation(
+  /** A named dispatcher must approve: the service key cannot, so every approval has a person on record. */
+  @Post(':id/approve')
+  @UseGuards(ApiAuthGuard)
+  @Roles('DISPATCHER')
+  approveMitigation(
     @Param('id') shipmentId: string,
     @Body() body: ApproveMitigationRequestDto,
+    @CurrentUser() user: SessionUser,
   ): Promise<ShipmentRecord> {
     const request = ApproveMitigationRequestSchema.parse(body);
+    return this.workflow.approve(shipmentId, request.optionId, user.displayName);
+  }
+
+  /** Cancels an autopilot action within its undo window and rolls back every external step. */
+  @Post(':id/undo')
+  @UseGuards(ApiAuthGuard)
+  @Roles('DISPATCHER')
+  undoAutopilot(@Param('id') shipmentId: string, @CurrentUser() user: SessionUser): Promise<ShipmentRecord> {
+    return this.workflow.undo(shipmentId, user);
+  }
+
+  /** Mints a short-lived signed reply token for the local reply simulator; disabled in production. */
+  @Post(':id/simulate-reply-token')
+  @UseGuards(ApiAuthGuard)
+  async simulateReplyToken(@Param('id') shipmentId: string): Promise<SimulatedReplyTokenResponseDto> {
+    if (this.config.nodeEnv === 'production') throw new ForbiddenException('The reply simulator is disabled in production.');
     const shipment = await this.shipmentRepo.findById(shipmentId);
     if (!shipment) throw new NotFoundException('Shipment ' + shipmentId + ' not found');
-    const option = shipment.mitigationOptions.find((item) => item.optionId === request.optionId && item.verifierPassed);
-    if (!option) throw new BadRequestException('Select a stored, verified mitigation option.');
-    if (shipment.workflowState === 'COMPLETED' && shipment.selectedOptionId === option.optionId) return shipment;
-    let executing = shipment;
-    let executionId = shipment.activeExecutionId;
-    if (shipment.workflowState === 'AWAITING_APPROVAL') {
-      executionId = createHash('sha256').update(shipmentId + ':' + shipment.version + ':' + option.optionId).digest('hex');
-      executing = await this.fsmService.transitionState(shipmentId, 'EXECUTING', 'Dispatcher approved a verified mitigation option', (latest) => {
-        if (latest.version !== shipment.version) throw new OptimisticLockConflictError('Shipment changed during approval', { expectedVersion: shipment.version, currentVersion: latest.version });
-        return { selectedOptionId: option.optionId, activeExecutionId: executionId };
-      });
-    } else if (shipment.workflowState !== 'EXECUTING' || shipment.selectedOptionId !== option.optionId || !executionId) {
-      throw new ConflictException('Shipment is not awaiting approval for this option.');
-    }
-    await this.sagaService.executeMitigation(executing, option, executionId);
-    const latest = await this.shipmentRepo.findById(shipmentId);
-    if (!latest) throw new NotFoundException('Shipment ' + shipmentId + ' not found after execution');
-    return latest;
+    const senderEmail = shipment.stakeholderEmails?.find((email) => email.trim());
+    if (!senderEmail) throw new BadRequestException('The shipment has no stakeholder email to reply from.');
+    const expEpochSec = Math.floor(Date.now() / 1000) + 30 * 60;
+    return {
+      shipmentId,
+      senderEmail: senderEmail.trim(),
+      actionToken: signActionToken({ shipmentId, expEpochSec }, this.config.security.webhookHmacSecret),
+      expiresAtIso: new Date(expEpochSec * 1000).toISOString(),
+    };
   }
 
 }

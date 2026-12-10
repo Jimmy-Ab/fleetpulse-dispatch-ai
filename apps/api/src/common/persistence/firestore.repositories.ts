@@ -1,5 +1,6 @@
 import { Firestore } from '@google-cloud/firestore';
-import type { ExecutionLedgerEntry, ShipmentRecord } from '@fleetpulse/shared';
+import type { ExecutionLedgerEntry, ShipmentRecord, StreamEvent } from '@fleetpulse/shared';
+import type { EventLogRepository } from './event-log.repository';
 import { OptimisticLockConflictError } from '../errors/domain.exception';
 import type { LedgerRepository } from './ledger.repository';
 import type { ShipmentRepository } from './shipment.repository';
@@ -87,11 +88,37 @@ export class FirestoreLedgerRepository implements LedgerRepository {
       .set(entry);
   }
 
+  async listByExecution(stateTransitionId: string): Promise<ExecutionLedgerEntry[]> {
+    const snapshot = await this.firestore().collection(this.collection).where('stateTransitionId', '==', stateTransitionId).get();
+    return snapshot.docs.map((document) => document.data() as ExecutionLedgerEntry)
+      .sort((a, b) => a.createdAtIso.localeCompare(b.createdAtIso));
+  }
+
   private firestore(): Firestore {
     const client = this.firestoreProvider.getClient();
     if (!client) {
       throw new Error('Firestore repository was selected while FIRESTORE_MODE=memory');
     }
     return client;
+  }
+}
+
+/** Shipment events in `shipments/{id}/events/{eventId}`; single-field ordering needs no composite index. */
+export class FirestoreEventLogRepository implements EventLogRepository {
+  constructor(private readonly firestoreProvider: FirestoreProvider) {}
+
+  async append(event: StreamEvent): Promise<void> {
+    await this.events(event.shipmentId).doc(event.eventId).set(event);
+  }
+
+  async listForShipment(shipmentId: string, limit: number): Promise<StreamEvent[]> {
+    const snapshot = await this.events(shipmentId).orderBy('timestampIso').limitToLast(limit).get();
+    return snapshot.docs.map((document) => document.data() as StreamEvent);
+  }
+
+  private events(shipmentId: string) {
+    const client = this.firestoreProvider.getClient();
+    if (!client) throw new Error('Firestore repository was selected while FIRESTORE_MODE=memory');
+    return client.collection('shipments').doc(shipmentId).collection('events');
   }
 }

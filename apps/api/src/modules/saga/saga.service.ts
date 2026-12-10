@@ -19,9 +19,8 @@ import { StreamService } from '../stream/stream.service';
 import { ExternalIntegrationError } from '../../common/errors/domain.exception';
 
 /**
- * SagaService boundary:
- * Phase 3 will execute approved MitigationOption steps idempotently against
- * execution_ledger and perform LIFO compensating rollbacks on partial failures.
+ * Executes an approved mitigation idempotently against the execution ledger
+ * and compensates completed steps in reverse order when a later action fails.
  */
 @Injectable()
 export class SagaService {
@@ -77,7 +76,8 @@ export class SagaService {
         }
         activeEntry = entry;
         currentAction = action;
-        const actionResult = await this.executeAction(action, idempotencyKey);
+        const startedAt = Date.now();
+        const actionResult = await this.runAction(action, idempotencyKey, shipment.simulatedFailureAction);
         const succeeded: ExecutionLedgerEntry = {
           ...entry, status: 'SUCCEEDED', updatedAtIso: new Date().toISOString(),
           resultPayload: this.safeResultPayload(action, actionResult.externalReferenceId),
@@ -86,11 +86,15 @@ export class SagaService {
         activeEntry = undefined;
         currentAction = undefined;
         completed.push(succeeded);
-        const result = { ...actionResult, stepOrder: index + 1, status: 'SUCCEEDED' as const };
+        const result = {
+          ...actionResult, stepOrder: index + 1, status: 'SUCCEEDED' as const,
+          durationMs: Date.now() - startedAt, requestSummary: this.safeResultPayload(action),
+        };
         results.push(result);
         this.emitStep(shipment.shipmentId, result);
       }
-      await this.fsmService.transitionState(shipment.shipmentId, 'COMPLETED', 'Approved mitigation actions completed');
+      await this.fsmService.transitionState(shipment.shipmentId, 'COMPLETED', 'Approved mitigation actions completed',
+        () => ({ simulatedFailureAction: undefined, executionCompletedAtIso: new Date().toISOString() }));
       return results;
     } catch (error) {
       if (error instanceof ConflictException) throw error;
@@ -102,44 +106,83 @@ export class SagaService {
         const failure = {
           stepOrder: completed.length, toolName: activeEntry.actionType, idempotencyKey: activeEntry.idempotencyKey,
           status: 'FAILED' as const, executedAtIso: activeEntry.updatedAtIso, errorMessage: safeErrorMessage(error),
+          ...(currentAction ? { requestSummary: this.safeResultPayload(currentAction) } : {}),
         };
         results.push(failure);
         this.emitStep(shipment.shipmentId, failure);
       }
-      for (const entry of completed.slice().reverse()) {
-        if (entry.status !== 'SUCCEEDED' && entry.status !== 'FAILED') continue;
-        try {
-          await this.compensate(entry);
-          const compensated = { ...entry, status: 'COMPENSATED' as const, updatedAtIso: new Date().toISOString() };
-          await this.ledger.upsertEntry(compensated);
-          const result: SagaStepResult = {
-            stepOrder: results.length, toolName: entry.actionType, idempotencyKey: entry.idempotencyKey,
-            status: 'COMPENSATED', externalReferenceId: stringValue(entry.resultPayload?.externalReferenceId),
-            executedAtIso: compensated.updatedAtIso,
-          };
-          results.push(result);
-          this.emitStep(shipment.shipmentId, result);
-        } catch (compensationError) {
-          const failedCompensation = { ...entry, status: 'COMPENSATION_FAILED' as const, updatedAtIso: new Date().toISOString() };
-          await this.ledger.upsertEntry(failedCompensation);
-          const result: SagaStepResult = {
-            stepOrder: results.length, toolName: entry.actionType, idempotencyKey: entry.idempotencyKey,
-            status: 'COMPENSATION_FAILED', externalReferenceId: stringValue(entry.resultPayload?.externalReferenceId),
-            executedAtIso: failedCompensation.updatedAtIso, errorMessage: safeErrorMessage(compensationError),
-          };
-          results.push(result);
-          this.emitStep(shipment.shipmentId, result);
-        }
-      }
+      await this.compensateAll(shipment.shipmentId, completed, results, 'A later mitigation step failed and was rolled back.');
+      const failureReason = safeErrorMessage(error);
+      this.streamService.emit({
+        eventId: randomUUID(), shipmentId: shipment.shipmentId, type: 'ERROR', timestampIso: new Date().toISOString(),
+        payload: { code: 'SAGA_EXECUTION_FAILED', message: 'Execution stopped: ' + failureReason },
+      });
       await this.fsmService.transitionState(
-        shipment.shipmentId, 'COMPENSATED_FAILURE', 'Mitigation execution failed and compensations were attempted',
+        shipment.shipmentId, 'COMPENSATED_FAILURE', 'Execution failed (' + failureReason + '); completed steps were compensated',
+        () => ({ simulatedFailureAction: undefined }),
       );
       return results;
     }
   }
 
+  /**
+   * Reverses a completed execution on a dispatcher's request (autopilot undo window). The FSM moves first, so a
+   * concurrent second undo fails on the transition instead of compensating twice.
+   */
+  async undoExecution(shipment: ShipmentRecord, undoneBy: string): Promise<SagaStepResult[]> {
+    const executionId = shipment.activeExecutionId;
+    if (shipment.workflowState !== 'COMPLETED' || !executionId) throw new ConflictException('There is no completed execution to undo.');
+    await this.fsmService.transitionState(shipment.shipmentId, 'COMPENSATED_FAILURE', `Undone by ${undoneBy}; reversing the executed actions`, (latest) => {
+      if (latest.version !== shipment.version) throw new ConflictException('The shipment changed; reload and try again.');
+      return { undoneBy };
+    });
+    const entries = (await this.ledger.listByExecution(executionId)).filter((entry) => entry.status === 'SUCCEEDED');
+    const results: SagaStepResult[] = [];
+    await this.compensateAll(shipment.shipmentId, entries, results, 'The dispatcher cancelled this change.');
+    if (results.some((result) => result.status === 'COMPENSATION_FAILED')) {
+      this.streamService.emit({
+        eventId: randomUUID(), shipmentId: shipment.shipmentId, type: 'ERROR', timestampIso: new Date().toISOString(),
+        payload: { code: 'UNDO_INCOMPLETE', message: 'Some actions could not be reversed automatically; check the bay calendar and notify stakeholders.' },
+      });
+    }
+    return results;
+  }
+
+  /** Compensates entries newest first, recording each outcome in the ledger, results and SSE trace. */
+  private async compensateAll(shipmentId: string, entries: ExecutionLedgerEntry[], results: SagaStepResult[], reason: string): Promise<void> {
+    for (const entry of entries.slice().reverse()) {
+      if (entry.status !== 'SUCCEEDED' && entry.status !== 'FAILED') continue;
+      try {
+        await this.compensate(entry, reason);
+        const compensated = { ...entry, status: 'COMPENSATED' as const, updatedAtIso: new Date().toISOString() };
+        await this.ledger.upsertEntry(compensated);
+        const result: SagaStepResult = {
+          stepOrder: results.length, toolName: entry.actionType, idempotencyKey: entry.idempotencyKey,
+          status: 'COMPENSATED', externalReferenceId: stringValue(entry.resultPayload?.externalReferenceId),
+          executedAtIso: compensated.updatedAtIso,
+        };
+        results.push(result);
+        this.emitStep(shipmentId, result);
+      } catch (compensationError) {
+        const failedCompensation = { ...entry, status: 'COMPENSATION_FAILED' as const, updatedAtIso: new Date().toISOString() };
+        await this.ledger.upsertEntry(failedCompensation);
+        const result: SagaStepResult = {
+          stepOrder: results.length, toolName: entry.actionType, idempotencyKey: entry.idempotencyKey,
+          status: 'COMPENSATION_FAILED', externalReferenceId: stringValue(entry.resultPayload?.externalReferenceId),
+          executedAtIso: failedCompensation.updatedAtIso, errorMessage: safeErrorMessage(compensationError),
+        };
+        results.push(result);
+        this.emitStep(shipmentId, result);
+      }
+    }
+  }
+
   private async buildActions(shipment: ShipmentRecord, option: MitigationOption): Promise<SagaAction[]> {
     const actions: SagaAction[] = [];
+    const actionToken = signActionToken(
+      { shipmentId: shipment.shipmentId, expEpochSec: Math.floor(Date.now() / 1000) + 72 * 60 * 60 },
+      this.config.security.webhookHmacSecret,
+    );
     const bookings: Array<{ stopId: string; hubId: string; bayId?: string; startIso: string; durationMins: number; requiresReefer: boolean }> = [];
     let relayAction: SagaAction | undefined;
     const targetStop = shipment.stops.find((stop) => stop.stopId === option.targetStopId);
@@ -232,6 +275,7 @@ export class SagaService {
         startIso: bookingRequest.startIso,
         endIso: new Date(Date.parse(bookingRequest.startIso) + bookingRequest.durationMins * 60_000).toISOString(),
         requiresReefer: bookingRequest.requiresReefer,
+        actionToken,
       };
       actions.push({
         toolName: 'reserveHubDockBay',
@@ -248,14 +292,50 @@ export class SagaService {
       const notice: EtaNoticeDto = {
         shipmentId: shipment.shipmentId, recipient, subject: `FleetPulse: ${option.title}`,
         proposedEtaIso: option.proposedEtaIso, assignedBayId: option.assignedBayId,
-        actionToken: signActionToken({ shipmentId: shipment.shipmentId, expEpochSec: Math.floor(Date.now() / 1000) + 72 * 60 * 60 }, this.config.security.webhookHmacSecret),
+        actionToken, audience: 'STAKEHOLDER',
       };
       actions.push({
         toolName: 'dispatchStakeholderNotice', targetWindow: `${recipient}|${option.proposedEtaIso}|${option.assignedBayId}`,
         payload: { notice },
       });
     }
+    const driverEmail = shipment.driverEmail?.trim();
+    if (driverEmail && !recipients.includes(driverEmail)) {
+      const notice: EtaNoticeDto = {
+        shipmentId: shipment.shipmentId, recipient: driverEmail, subject: `FleetPulse route update: ${option.title}`,
+        proposedEtaIso: option.proposedEtaIso, assignedBayId: option.assignedBayId,
+        audience: 'DRIVER', driverInstructions: driverInstructions(shipment, option),
+      };
+      actions.push({
+        toolName: 'dispatchStakeholderNotice', targetWindow: `driver|${driverEmail}|${option.proposedEtaIso}|${option.assignedBayId}`,
+        payload: { notice },
+      });
+    }
     return actions;
+  }
+
+  /**
+   * Retries transient provider errors for adapters that deduplicate by idempotency key. Email providers cannot
+   * deduplicate, so a notice is retried only when the provider definitely refused it (marked retryable).
+   */
+  private async runAction(
+    action: SagaAction,
+    idempotencyKey: string,
+    simulatedFailureAction?: MutatingToolName,
+  ): Promise<SagaStepResult> {
+    if (simulatedFailureAction === action.toolName && this.config.nodeEnv !== 'production') {
+      throw new ExternalIntegrationError('Simulated provider failure injected by the disruption simulator');
+    }
+    const isNotice = action.toolName === 'dispatchStakeholderNotice';
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await this.executeAction(action, idempotencyKey);
+      } catch (error) {
+        if (!(error instanceof ExternalIntegrationError) || attempt >= MAX_IDEMPOTENT_ATTEMPTS) throw error;
+        if (isNotice && error.details?.retryable !== true) throw error;
+        await new Promise((resolve) => setTimeout(resolve, RETRY_BACKOFF_MS * attempt));
+      }
+    }
   }
 
   private async executeAction(action: SagaAction, idempotencyKey: string): Promise<SagaStepResult> {
@@ -271,7 +351,7 @@ export class SagaService {
     return this.relayAssignment.assignRelayTransfer(idempotencyKey, payload.transfer);
   }
 
-  private async compensate(entry: ExecutionLedgerEntry): Promise<void> {
+  private async compensate(entry: ExecutionLedgerEntry, reason: string): Promise<void> {
     const payload = entry.resultPayload ?? {};
     if (entry.actionType === 'reserveHubDockBay') {
       const calendarId = stringValue(payload.calendarId);
@@ -290,15 +370,21 @@ export class SagaService {
     if (!notice?.recipient) throw new ExternalIntegrationError('Notice compensation is missing recipient details');
     await this.messaging.sendSupersedingCorrectionNotice({
       noticeId: stringValue(payload.externalReferenceId) ?? entry.idempotencyKey,
-      shipmentId: notice.shipmentId, recipient: notice.recipient, reason: 'A later mitigation step failed and was rolled back.',
+      shipmentId: notice.shipmentId, recipient: notice.recipient, reason,
     });
   }
 
+  /** Ledger and SSE copy of an action: reply tokens are bearer credentials, so they are dropped. */
   private safeResultPayload(action: SagaAction, externalReferenceId?: string): Record<string, unknown> {
     if (action.toolName === 'dispatchStakeholderNotice') {
       const notice = (action.payload as { notice: EtaNoticeDto }).notice;
       const { actionToken: _actionToken, ...safeNotice } = notice;
       return { notice: safeNotice, externalReferenceId };
+    }
+    if (action.toolName === 'reserveHubDockBay') {
+      const { calendarId, booking } = action.payload as { calendarId: string; booking: DockBookingDto };
+      const { actionToken: _actionToken, ...safeBooking } = booking;
+      return { calendarId, booking: safeBooking, externalReferenceId };
     }
     return { ...action.payload, externalReferenceId };
   }
@@ -314,7 +400,7 @@ export class SagaService {
   private emitStep(shipmentId: string, result: SagaStepResult): void {
     this.streamService.emit({
       eventId: randomUUID(), shipmentId, type: 'SAGA_STEP_UPDATE',
-      timestampIso: result.executedAtIso, payload: result,
+      timestampIso: result.executedAtIso, durationMs: result.durationMs, payload: result,
     });
   }
 
@@ -339,7 +425,37 @@ function stringValue(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined;
 }
 
+const MAX_IDEMPOTENT_ATTEMPTS = 3;
+const RETRY_BACKOFF_MS = 250;
+
 function safeErrorMessage(error: unknown): string {
   if (!(error instanceof Error)) return 'External action failed.';
   return error.message.replace(/[\r\n]+/g, ' ').slice(0, 240);
+}
+
+/** Plain-language driver instructions for the executed option; no reply token is sent to the cab. */
+function driverInstructions(shipment: ShipmentRecord, option: MitigationOption): string[] {
+  const stop = shipment.stops.find((item) => item.stopId === option.targetStopId);
+  const bay = option.assignedBayId ? ` bay ${option.assignedBayId}` : '';
+  const at = (iso?: string) => (iso ? new Date(iso).toISOString().slice(11, 16) + ' UTC' : 'the planned time');
+  switch (option.strategyType) {
+    case 'BAY_SHIFT_RESEQUENCE':
+      return (option.plannedStopAppointments ?? []).map((appointment, index) => {
+        const target = shipment.stops.find((item) => item.stopId === appointment.stopId);
+        return `${index + 1}. ${target?.hubName ?? appointment.hubId}, bay ${appointment.bayId}, arrive ${at(appointment.arrivalIso)}`;
+      });
+    case 'COLD_STORAGE_CROSS_DOCK':
+      return [
+        `Divert to the ${option.targetHubId} cold-storage cross-dock, arrive ${at(option.crossDockArrivalIso)}.`,
+        `Wait for the ${option.reChillDurationMins ?? 0} min re-chill, then continue to ${stop?.hubName ?? 'the next stop'}${bay}.`,
+        `New ETA at ${stop?.hubName ?? 'the next stop'}: ${at(option.proposedEtaIso)}.`,
+      ];
+    case 'FLEET_RELAY':
+      return [
+        `Meet relay vehicle ${option.relayVehicleId ?? ''} at ${option.rendezvousPoint ? `${option.rendezvousPoint.lat}, ${option.rendezvousPoint.lng}` : 'the agreed point'} by ${at(option.relayHandoverEtaIso)}.`,
+        'Hand over the cargo with the temperature log; the relay vehicle completes the delivery.',
+      ];
+    default:
+      return [`Continue to ${stop?.hubName ?? 'the next stop'}${bay}; new arrival time ${at(option.proposedEtaIso)}.`];
+  }
 }

@@ -67,4 +67,9 @@ export class InMemoryLedgerRepository implements LedgerRepository {
     this.ledger.set(entry.idempotencyKey, structuredClone(entry));
     return Promise.resolve();
   }
+
+  listByExecution(stateTransitionId: string): Promise<ExecutionLedgerEntry[]> {
+    // Map iteration keeps claim order.
+    return Promise.resolve([...this.ledger.values()].filter((entry) => entry.stateTransitionId === stateTransitionId).map((entry) => structuredClone(entry)));
+  }
 }

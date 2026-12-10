@@ -1,4 +1,4 @@
-import type { BaySlot, DockBookingDto, SagaStepResult } from '@fleetpulse/shared';
+import type { BayScheduleRowDto, BaySlot, DockBookingDto, SagaStepResult } from '@fleetpulse/shared';
 
 export interface BayCapacityPort {
   checkBayCapacity(
@@ -7,6 +7,8 @@ export interface BayCapacityPort {
     durationMins: number,
     requiresReefer: boolean,
   ): Promise<BaySlot[]>;
+  /** Read-only bookings per configured bay at a hub, for the console bay timeline. */
+  listBayBookings(hubId: string, windowStartIso: string, windowEndIso: string): Promise<BayScheduleRowDto[]>;
 }
 
 /** Mutating calendar capabilities are consumed by SagaService only. */

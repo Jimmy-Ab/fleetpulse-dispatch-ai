@@ -1,6 +1,7 @@
 import type { AppConfig } from '../../src/config/app.config';
 import { GeminiPlannerAdapter } from '../../src/integrations/adapters/gemini-planner.adapter';
 import { GoogleCalendarAdapter } from '../../src/integrations/adapters/google-calendar.adapter';
+import type { PlannerToolbox } from '../../src/integrations/contracts/mitigation-planner.port';
 import type { MitigationCandidate, ShipmentRecord, CorridorRiskReport } from '@fleetpulse/shared';
 
 jest.mock('google-auth-library', () => ({
@@ -16,9 +17,12 @@ function baseConfig(): AppConfig {
     logLevel: 'error',
     corsOrigins: [],
     demo: { seedShipment: false },
+    autopilot: { minorChanges: false },
+    monitoring: { scanIntervalMinutes: 0 },
     security: { webhookHmacSecret: 'test-secret-at-least-16-chars' },
+    auth: { users: [] },
     firestore: { mode: 'memory', projectId: 'test-project' },
-    ai: { geminiApiKey: 'test-gemini-key', geminiModel: 'gemini-2.5-flash' },
+    ai: { geminiApiKey: 'test-gemini-key', geminiModel: 'gemini-3.5-flash-lite' },
     telemetry: { weatherCacheTtlMinutes: 30 },
     solver: { crossDockMaxDetourKm: 50 },
     calendar: {
@@ -133,37 +137,135 @@ describe('Phase 2 planning integrations', () => {
       .rejects.toThrow('availability is ambiguous');
   });
 
-  it('sends constrained structured output and accepts only supplied Gemini candidate IDs', async () => {
-    const fetchSpy = jest.spyOn(globalThis, 'fetch').mockResolvedValue({
-      ok: true,
-      json: () => Promise.resolve({
-        candidates: [{ content: { parts: [{ text: JSON.stringify({ rankedCandidateIds: [candidate.candidateId] }) }] } }],
-      }),
-    } as Response);
-    const adapter = new GeminiPlannerAdapter(baseConfig());
-
-    await expect(adapter.rankCandidates(shipment, risk, [candidate])).resolves.toEqual({
-      rankedCandidateIds: [candidate.candidateId],
-    });
-    const body = fetchSpy.mock.calls[0][1]?.body;
-    if (typeof body !== 'string') throw new Error('Expected serialized Gemini request body');
-    const request = JSON.parse(body) as {
-      generationConfig?: { responseMimeType?: string; responseSchema?: unknown };
+  function geminiReplies(...bodies: unknown[]): jest.SpyInstance {
+    const queue = [...bodies];
+    return jest.spyOn(globalThis, 'fetch').mockImplementation(() => Promise.resolve(new Response(
+      JSON.stringify(queue.shift()),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )));
+  }
+  const textReply = (text: string) => ({ candidates: [{ content: { role: 'model', parts: [{ text }] } }] });
+  function fakeToolbox(found: MitigationCandidate[]): PlannerToolbox & { calls: string[] } {
+    const calls: string[] = [];
+    let discovered: MitigationCandidate[] = [];
+    return {
+      calls,
+      stopWindows: [],
+      execute: (name: string) => {
+        calls.push(name);
+        discovered = found;
+        return Promise.resolve({ ok: true, summary: `${found.length} candidates`, candidates: [] });
+      },
+      runStandardDiscovery: () => {
+        calls.push('standard');
+        discovered = found;
+        return Promise.resolve();
+      },
+      candidates: () => discovered,
     };
-    expect(request.generationConfig?.responseMimeType).toBe('application/json');
-    expect(request.generationConfig?.responseSchema).toBeDefined();
+  }
+  function requestBody(spy: jest.SpyInstance, index: number): Record<string, unknown> {
+    const init = (spy.mock.calls[index] as [unknown, RequestInit | undefined])[1];
+    if (typeof init?.body !== 'string') throw new Error('Expected serialized Gemini request body');
+    return JSON.parse(init.body) as Record<string, unknown>;
+  }
+
+  it('lets Gemini call discovery tools, then ranks only the discovered candidate IDs', async () => {
+    const fetchSpy = geminiReplies(
+      { candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'checkHubBayCapacity', args: { hubId: 'BOLE' } } }] } }] },
+      textReply('Discovery complete.'),
+      textReply(JSON.stringify({ ranked: [{ candidateId: candidate.candidateId, reason: 'Reefer bay keeps the SLA.' }] })),
+    );
+    const toolbox = fakeToolbox([candidate]);
+
+    const ranking = await new GeminiPlannerAdapter(baseConfig()).planWithTools(shipment, risk, toolbox);
+
+    expect(ranking).toEqual({
+      rankedCandidateIds: [candidate.candidateId],
+      rationales: { [candidate.candidateId]: 'Reefer bay keeps the SLA.' },
+      toolCalls: ['checkHubBayCapacity'],
+    });
+    expect(toolbox.calls).toEqual(['checkHubBayCapacity']);
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+    expect(JSON.stringify(requestBody(fetchSpy, 0))).toContain('functionDeclarations');
+    expect(JSON.stringify(requestBody(fetchSpy, 2))).toContain('application/json');
   });
 
-  it('rejects a Gemini response that invents candidate IDs', async () => {
-    jest.spyOn(globalThis, 'fetch').mockResolvedValue({
-      ok: true,
-      json: () => Promise.resolve({
-        candidates: [{ content: { parts: [{ text: JSON.stringify({ rankedCandidateIds: ['made-up'] }) }] } }],
-      }),
-    } as Response);
-    const adapter = new GeminiPlannerAdapter(baseConfig());
+  it('falls back to standard discovery when Gemini calls no tools', async () => {
+    geminiReplies(
+      textReply('No tools needed.'),
+      textReply(JSON.stringify({ ranked: [{ candidateId: candidate.candidateId, reason: 'Only option.' }] })),
+    );
+    const toolbox = fakeToolbox([candidate]);
 
-    await expect(adapter.rankCandidates(shipment, risk, [candidate]))
+    const ranking = await new GeminiPlannerAdapter(baseConfig()).planWithTools(shipment, risk, toolbox);
+
+    expect(toolbox.calls).toEqual(['standard']);
+    expect(ranking.toolCalls).toEqual(['standardDiscovery']);
+    expect(ranking.rankedCandidateIds).toEqual([candidate.candidateId]);
+  });
+
+  it('rejects a Gemini ranking that invents candidate IDs', async () => {
+    geminiReplies(
+      textReply('Done.'),
+      textReply(JSON.stringify({ ranked: [{ candidateId: 'made-up', reason: 'x' }] })),
+    );
+
+    await expect(new GeminiPlannerAdapter(baseConfig()).planWithTools(shipment, risk, fakeToolbox([candidate])))
       .rejects.toThrow('failed schema or candidate validation');
+  });
+
+  it('fails clearly without a Gemini API key', async () => {
+    const config = baseConfig();
+    config.ai.geminiApiKey = undefined;
+
+    await expect(new GeminiPlannerAdapter(config).planWithTools(shipment, risk, fakeToolbox([candidate])))
+      .rejects.toThrow('GEMINI_API_KEY is required');
+  });
+
+  describe('dock reservation exclusivity', () => {
+    const booking = {
+      shipmentId: 'SHIP-1', hubId: 'BOLE', bayId: 'BAY_2', eventId: 'key-own', requiresReefer: true,
+      startIso: '2026-12-09T01:00:00.000Z', endIso: '2026-12-09T02:00:00.000Z',
+    };
+    const fp = (id: string, created: string) => ({
+      id, status: 'confirmed', created, extendedProperties: { private: { fleetpulseIdempotencyKey: id } },
+    });
+
+    function routeFetch(listed: unknown[]): { methods: string[] } {
+      const methods: string[] = [];
+      jest.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        const method = init?.method ?? 'GET';
+        methods.push(`${method} ${url.includes('/events/') ? 'event' : 'events'}`);
+        const body = method === 'POST' ? fp('key-own', '2026-12-09T00:00:02.000Z')
+          : url.includes('/events/') ? fp('key-own', '2026-12-09T00:00:02.000Z')
+            : { items: listed };
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) } as Response);
+      });
+      return { methods };
+    }
+
+    it('keeps the booking when it is the earliest overlapping reservation', async () => {
+      const { methods } = routeFetch([fp('key-own', '2026-12-09T00:00:02.000Z'), fp('key-later', '2026-12-09T00:00:05.000Z')]);
+      const result = await new GoogleCalendarAdapter(baseConfig()).reserveDockBay('key-own', 'calendar-reefer', booking);
+      expect(result).toMatchObject({ status: 'SUCCEEDED', externalReferenceId: 'key-own' });
+      expect(methods).not.toContain('DELETE event');
+    });
+
+    it('withdraws its own event when an earlier FleetPulse booking holds the bay', async () => {
+      const { methods } = routeFetch([fp('key-earlier', '2026-12-09T00:00:01.000Z'), fp('key-own', '2026-12-09T00:00:02.000Z')]);
+      await expect(new GoogleCalendarAdapter(baseConfig()).reserveDockBay('key-own', 'calendar-reefer', booking))
+        .rejects.toThrow('booked concurrently');
+      expect(methods).toContain('DELETE event');
+    });
+
+    it('treats a non-FleetPulse event in the window as blocking', async () => {
+      const { methods } = routeFetch([{ id: 'manual', status: 'confirmed', created: '2026-12-09T00:00:09.000Z' },
+        fp('key-own', '2026-12-09T00:00:02.000Z')]);
+      await expect(new GoogleCalendarAdapter(baseConfig()).reserveDockBay('key-own', 'calendar-reefer', booking))
+        .rejects.toThrow('booked concurrently');
+      expect(methods).toContain('DELETE event');
+    });
   });
 });

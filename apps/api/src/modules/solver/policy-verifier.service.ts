@@ -143,7 +143,10 @@ export class PolicyVerifierService {
         relay.availableVolumeM3 < (shipment.cargoVolumeM3 ?? Number.POSITIVE_INFINITY) ||
         (shipment.coldChain.isColdChain && !relay.isReeferEquipped) ||
         !Number.isFinite(shipment.remainingRouteDurationMins) ||
-        relay.remainingHosMins < relay.handoverDurationMins + (shipment.remainingRouteDurationMins ?? Number.POSITIVE_INFINITY)
+        !(Date.parse(relay.estimatedRendezvousEtaIso) >= Date.now()) ||
+        // Same HOS budget as the solver: drive to the rendezvous + handover + remaining route.
+        relay.remainingHosMins < (Date.parse(relay.estimatedRendezvousEtaIso) - Date.now()) / 60_000 +
+          relay.handoverDurationMins + (shipment.remainingRouteDurationMins ?? Number.POSITIVE_INFINITY)
       ) {
         notes.push('Relay vehicle capacity, refrigeration, HOS, or rendezvous facts are not verified.');
       }

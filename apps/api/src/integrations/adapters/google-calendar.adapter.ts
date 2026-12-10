@@ -1,13 +1,22 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { GoogleAuth } from 'google-auth-library';
-import type { BaySlot } from '@fleetpulse/shared';
+import type { BayBookingDto, BayScheduleRowDto, BaySlot } from '@fleetpulse/shared';
 import { APP_CONFIG, type AppConfig } from '../../config/app.config';
 import { ExternalIntegrationError } from '../../common/errors/domain.exception';
 import type { CalendarPort } from '../contracts/calendar.port';
 import type { DockBookingDto, SagaStepResult } from '@fleetpulse/shared';
 
+interface CalendarEvent {
+  id?: string;
+  status?: unknown;
+  created?: string;
+  start?: { dateTime?: string; date?: string };
+  end?: { dateTime?: string; date?: string };
+  extendedProperties?: { private?: Record<string, string> };
+}
+
 interface GoogleCalendarEventsResponse {
-  items?: Array<{ status?: unknown }>;
+  items?: CalendarEvent[];
   nextPageToken?: string;
 }
 
@@ -27,68 +36,43 @@ export class GoogleCalendarAdapter implements CalendarPort {
     durationMins: number,
     requiresReefer: boolean,
   ): Promise<BaySlot[]> {
-    if (!this.config.calendar.enabled) {
-      throw new ExternalIntegrationError('Google Calendar bay availability is disabled');
-    }
     const startMs = Date.parse(windowStartIso);
     if (!Number.isFinite(startMs) || !Number.isFinite(durationMins) || durationMins <= 0) {
       throw new ExternalIntegrationError('Bay availability query has an invalid time window');
     }
     const windowEndIso = new Date(startMs + durationMins * 60_000).toISOString();
-    const bays = Object.entries(this.config.calendar.bayCalendarMap).filter(([key]) => {
-      const separator = key.indexOf(':');
-      return separator < 0 || key.slice(0, separator) === hubId;
-    });
-    if (bays.length === 0) {
-      throw new ExternalIntegrationError('No Google Calendar bays are configured for the requested hub', { hubId });
-    }
-
+    const bays = this.baysForHub(hubId);
     const token = await this.getAccessToken();
-    return Promise.all(bays.map(async ([configuredKey, calendarId]): Promise<BaySlot> => {
-      const separator = configuredKey.indexOf(':');
-      const bayId = separator >= 0 ? configuredKey.slice(separator + 1) : configuredKey;
-      const isReeferEquipped = this.config.calendar.reeferBayIds.has(configuredKey) ||
-        this.config.calendar.reeferBayIds.has(bayId);
+    return Promise.all(bays.map(async ({ bayId, calendarId, isReeferEquipped }): Promise<BaySlot> => {
       if (requiresReefer && !isReeferEquipped) {
         return { hubId, bayId, calendarId, isReeferEquipped, windowStartIso, windowEndIso, isAvailable: false };
       }
-      const url = new URL(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`);
-      url.searchParams.set('timeMin', windowStartIso);
-      url.searchParams.set('timeMax', windowEndIso);
-      url.searchParams.set('singleEvents', 'true');
-      url.searchParams.set('maxResults', '2500');
-      let response: Response;
-      try {
-        response = await fetch(url, {
-          headers: { Authorization: `Bearer ${token}` },
-          signal: AbortSignal.timeout(8_000),
-        });
-      } catch (error) {
-        throw new ExternalIntegrationError('Google Calendar availability request failed', {
-          provider: 'google-calendar',
-          cause: error instanceof Error ? error.name : 'unknown',
-        });
-      }
-      if (!response.ok) {
-        throw new ExternalIntegrationError('Google Calendar returned an unsuccessful response', {
-          provider: 'google-calendar', status: response.status, hubId, bayId,
-        });
-      }
-      let data: GoogleCalendarEventsResponse;
-      try {
-        data = (await response.json()) as GoogleCalendarEventsResponse;
-      } catch {
-        throw new ExternalIntegrationError('Google Calendar returned invalid JSON', { provider: 'google-calendar' });
-      }
-      if (data.nextPageToken) {
-        throw new ExternalIntegrationError('Google Calendar availability is ambiguous because the result set is paginated', {
-          provider: 'google-calendar', hubId, bayId,
-        });
-      }
-      return {
-        hubId, bayId, calendarId, isReeferEquipped, windowStartIso, windowEndIso,
-        isAvailable: !(data.items ?? []).some((event) => event.status !== 'cancelled'),
-      };
+      const items = await this.listEvents(calendarId, windowStartIso, windowEndIso, token, { hubId, bayId });
+      return { hubId, bayId, calendarId, isReeferEquipped, windowStartIso, windowEndIso, isAvailable: items.length === 0 };
+    }));
+  }
+
+  /** Read-only bay timeline for the console (spec 5, multi-bay timeline view). */
+  async listBayBookings(hubId: string, windowStartIso: string, windowEndIso: string): Promise<BayScheduleRowDto[]> {
+    const bays = this.baysForHub(hubId);
+    const token = await this.getAccessToken();
+    return Promise.all(bays.map(async ({ bayId, calendarId, isReeferEquipped }) => {
+      const items = await this.listEvents(calendarId, windowStartIso, windowEndIso, token, { hubId, bayId });
+      const bookings = items.flatMap((event): BayBookingDto[] => {
+        const startIso = event.start?.dateTime ?? event.start?.date;
+        const endIso = event.end?.dateTime ?? event.end?.date;
+        if (!startIso || !endIso) return [];
+        const shipmentId = event.extendedProperties?.private?.fleetpulseIdempotencyKey
+          ? event.extendedProperties.private.shipmentId
+          : undefined;
+        return [{
+          startIso: new Date(startIso).toISOString(),
+          endIso: new Date(endIso).toISOString(),
+          source: event.extendedProperties?.private?.fleetpulseIdempotencyKey ? 'FLEETPULSE' : 'EXTERNAL',
+          ...(shipmentId ? { shipmentId } : {}),
+        }];
+      });
+      return { bayId, isReeferEquipped, bookings };
     }));
   }
 
@@ -106,7 +90,12 @@ export class GoogleCalendarAdapter implements CalendarPort {
     const eventBody = {
       id: idempotencyKey,
       summary: `FleetPulse shipment ${booking.shipmentId} dock reservation`,
-      description: `FleetPulse idempotent reservation for ${booking.shipmentId}.`,
+      description: [
+        `FleetPulse idempotent reservation for ${booking.shipmentId}.`,
+        booking.actionToken
+          ? `Hub staff: to block this bay or suggest another, reply to the FleetPulse notice email and keep this action token in the reply: ${booking.actionToken}`
+          : undefined,
+      ].filter(Boolean).join('\n\n'),
       start: { dateTime: booking.startIso },
       end: { dateTime: booking.endIso },
       extendedProperties: { private: { fleetpulseIdempotencyKey: idempotencyKey, shipmentId: booking.shipmentId } },
@@ -127,19 +116,19 @@ export class GoogleCalendarAdapter implements CalendarPort {
           cause: error instanceof Error ? error.name : 'unknown',
         });
       }
-      return this.bookingResult(idempotencyKey, existing.id ?? idempotencyKey);
+      return this.confirmExclusive(bayCalendarId, booking, idempotencyKey, existing.id ?? idempotencyKey, token);
     }
     if (response.status === 409) {
       const existing = await this.getEvent(bayCalendarId, idempotencyKey, token);
       if (existing.extendedProperties?.private?.fleetpulseIdempotencyKey === idempotencyKey) {
-        return this.bookingResult(idempotencyKey, existing.id ?? idempotencyKey);
+        return this.confirmExclusive(bayCalendarId, booking, idempotencyKey, existing.id ?? idempotencyKey, token);
       }
     } else if (response.ok) {
       const created = await response.json() as { id?: unknown; extendedProperties?: { private?: Record<string, string> } };
       if (created.extendedProperties?.private?.fleetpulseIdempotencyKey !== idempotencyKey) {
         throw new ExternalIntegrationError('Calendar booking response did not confirm its idempotency key');
       }
-      return this.bookingResult(idempotencyKey, typeof created.id === 'string' ? created.id : idempotencyKey);
+      return this.confirmExclusive(bayCalendarId, booking, idempotencyKey, typeof created.id === 'string' ? created.id : idempotencyKey, token);
     }
     throw new ExternalIntegrationError('Google Calendar rejected the dock reservation', {
       provider: 'google-calendar', status: response.status, shipmentId: booking.shipmentId,
@@ -167,11 +156,99 @@ export class GoogleCalendarAdapter implements CalendarPort {
         provider: 'google-calendar', cause: error instanceof Error ? error.name : 'unknown',
       });
     }
-    if (!response.ok && response.status !== 404) {
+    if (!response.ok && response.status !== 404 && response.status !== 410) {
       throw new ExternalIntegrationError('Google Calendar failed to cancel the dock reservation', {
         provider: 'google-calendar', status: response.status,
       });
     }
+  }
+
+  /**
+   * Calendar inserts cannot be conditional, so two approvals can race past the capacity check.
+   * After inserting, the earliest-created overlapping booking keeps the bay; a later one deletes itself and fails.
+   */
+  private async confirmExclusive(
+    calendarId: string,
+    booking: DockBookingDto,
+    idempotencyKey: string,
+    eventId: string,
+    token: string,
+  ): Promise<SagaStepResult> {
+    let items: CalendarEvent[];
+    try {
+      items = await this.listEvents(calendarId, booking.startIso, booking.endIso, token, { shipmentId: booking.shipmentId });
+    } catch {
+      await this.cancelDockBay(calendarId, eventId);
+      throw new ExternalIntegrationError('Dock reservation was withdrawn because bay exclusivity could not be confirmed', {
+        provider: 'google-calendar', shipmentId: booking.shipmentId,
+      });
+    }
+    const own = items.find((event) => event.extendedProperties?.private?.fleetpulseIdempotencyKey === idempotencyKey);
+    const rank = (event: { id?: string; created?: string }): string => `${event.created ?? ''}|${event.id ?? ''}`;
+    // A missing own event means it was cancelled (e.g. a retry after losing). Non-FleetPulse events always block;
+    // between FleetPulse bookings the earliest created wins.
+    const loses = !own || items.some((event) => event !== own &&
+      (!event.extendedProperties?.private?.fleetpulseIdempotencyKey || rank(event) < rank(own)));
+    if (loses) {
+      await this.cancelDockBay(calendarId, eventId);
+      throw new ExternalIntegrationError('Dock bay was booked concurrently by another reservation', {
+        provider: 'google-calendar', shipmentId: booking.shipmentId,
+      });
+    }
+    return this.bookingResult(idempotencyKey, eventId);
+  }
+
+  private baysForHub(hubId: string): Array<{ bayId: string; calendarId: string; isReeferEquipped: boolean }> {
+    if (!this.config.calendar.enabled) {
+      throw new ExternalIntegrationError('Google Calendar bay availability is disabled');
+    }
+    const bays = Object.entries(this.config.calendar.bayCalendarMap).flatMap(([configuredKey, calendarId]) => {
+      const separator = configuredKey.indexOf(':');
+      if (separator >= 0 && configuredKey.slice(0, separator) !== hubId) return [];
+      const bayId = separator >= 0 ? configuredKey.slice(separator + 1) : configuredKey;
+      const isReeferEquipped = this.config.calendar.reeferBayIds.has(configuredKey) || this.config.calendar.reeferBayIds.has(bayId);
+      return [{ bayId, calendarId, isReeferEquipped }];
+    });
+    if (bays.length === 0) {
+      throw new ExternalIntegrationError('No Google Calendar bays are configured for the requested hub', { hubId });
+    }
+    return bays;
+  }
+
+  /** Non-cancelled events overlapping [timeMin, timeMax); fails closed when the answer would be partial. */
+  private async listEvents(
+    calendarId: string, timeMin: string, timeMax: string, token: string, context: Record<string, unknown>,
+  ): Promise<CalendarEvent[]> {
+    const url = new URL(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`);
+    url.searchParams.set('timeMin', timeMin);
+    url.searchParams.set('timeMax', timeMax);
+    url.searchParams.set('singleEvents', 'true');
+    url.searchParams.set('maxResults', '2500');
+    let response: Response;
+    try {
+      response = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8_000) });
+    } catch (error) {
+      throw new ExternalIntegrationError('Google Calendar availability request failed', {
+        provider: 'google-calendar', cause: error instanceof Error ? error.name : 'unknown',
+      });
+    }
+    if (!response.ok) {
+      throw new ExternalIntegrationError('Google Calendar returned an unsuccessful response', {
+        provider: 'google-calendar', status: response.status, ...context,
+      });
+    }
+    let data: GoogleCalendarEventsResponse;
+    try {
+      data = (await response.json()) as GoogleCalendarEventsResponse;
+    } catch {
+      throw new ExternalIntegrationError('Google Calendar returned invalid JSON', { provider: 'google-calendar' });
+    }
+    if (data.nextPageToken) {
+      throw new ExternalIntegrationError('Google Calendar availability is ambiguous because the result set is paginated', {
+        provider: 'google-calendar', ...context,
+      });
+    }
+    return (data.items ?? []).filter((event) => event.status !== 'cancelled');
   }
 
   private async getEvent(calendarId: string, eventId: string, token: string): Promise<{

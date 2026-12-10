@@ -20,6 +20,7 @@ export class FirestoreProvider implements OnModuleDestroy {
     if (!this.client) {
       this.client = new Firestore({
         projectId: this.config.firestore.projectId,
+        ignoreUndefinedProperties: true,
         ...(this.config.firestore.mode === 'emulator'
           ? { host: this.config.firestore.emulatorHost, ssl: false }
           : {}),

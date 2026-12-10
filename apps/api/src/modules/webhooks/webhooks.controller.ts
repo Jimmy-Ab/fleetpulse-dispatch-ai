@@ -6,7 +6,7 @@ import { INBOUND_CONSTRAINT_PARSER_PORT } from '../../integrations/integration-t
 import type { InboundConstraintParserPort } from '../../integrations/contracts/inbound-constraint-parser.port';
 import { FsmService } from '../fsm/fsm.service';
 import { TelemetryService } from '../telemetry/telemetry.service';
-import { SolverService } from '../solver/solver.service';
+import { MitigationWorkflowService } from '../dispatch/mitigation-workflow.service';
 import {
   InboundResponseWebhookSchema,
   type ShipmentRecord,
@@ -22,7 +22,7 @@ export class WebhooksController {
     @Inject(INBOUND_CONSTRAINT_PARSER_PORT) private readonly llmPlanner: InboundConstraintParserPort,
     private readonly fsm: FsmService,
     private readonly telemetry: TelemetryService,
-    private readonly solver: SolverService,
+    private readonly workflow: MitigationWorkflowService,
   ) {}
 
   @Post('inbound-response')
@@ -65,9 +65,11 @@ export class WebhooksController {
       updated = await this.fsm.transitionState(shipment.shipmentId, 'MITIGATION_PLANNED', 'Applying stakeholder constraints');
     } else updated = await this.fsm.transitionState(shipment.shipmentId, 'MITIGATION_PLANNED', 'Applying stakeholder constraints', mutate);
     const risk = await this.telemetry.evaluateCorridorRisk(updated);
-    const options = await this.solver.generateMitigationOptions(updated, { ...risk, requiresMitigation: true, overallRisk: risk.overallRisk === 'LOW' ? 'MEDIUM' : risk.overallRisk });
-    if (options.length === 0) { await this.fsm.transitionState(shipment.shipmentId, 'MONITORING', 'No verified mitigation is available for the stakeholder constraints', () => ({ mitigationOptions: [] })); return; }
-    const verified = await this.fsm.transitionState(shipment.shipmentId, 'VERIFIED', 'Stakeholder constrained options passed policy verification', () => ({ mitigationOptions: options }));
-    await this.fsm.transitionState(verified.shipmentId, 'AWAITING_APPROVAL', 'Replanned options require dispatcher approval');
+    await this.workflow.completePlanning(updated, { ...risk, requiresMitigation: true, overallRisk: risk.overallRisk === 'LOW' ? 'MEDIUM' : risk.overallRisk }, {
+      failed: 'Replanning failed; shipment returned to monitoring',
+      none: 'No verified mitigation is available for the stakeholder constraints',
+      verified: 'Stakeholder constrained options passed policy verification',
+      awaiting: 'Replanned options require dispatcher approval',
+    });
   }
 }

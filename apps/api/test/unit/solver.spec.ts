@@ -1,11 +1,12 @@
 import type {
+  BayScheduleRowDto,
   BaySlot,
   CorridorRiskReport,
   MitigationCandidate,
   ShipmentRecord,
 } from '@fleetpulse/shared';
 import type { BayCapacityPort } from '../../src/integrations/contracts/calendar.port';
-import type { MitigationPlannerPort } from '../../src/integrations/contracts/mitigation-planner.port';
+import type { MitigationPlannerPort, PlannerToolbox } from '../../src/integrations/contracts/mitigation-planner.port';
 import { PolicyVerifierService } from '../../src/modules/solver/policy-verifier.service';
 import { SolverService } from '../../src/modules/solver/solver.service';
 import type { StreamService } from '../../src/modules/stream/stream.service';
@@ -67,13 +68,20 @@ function fixture() {
       windowEndIso: new Date(Date.parse(windowStartIso) + durationMins * 60_000).toISOString(),
       isAvailable: true,
     }])),
+    listBayBookings: jest.fn((_hubId: string, _start: string, _end: string) => Promise.resolve<BayScheduleRowDto[]>([])),
+  };
+  // The fake planner runs the standard discovery tools, records what it saw, then ranks with `pick`.
+  const seen: MitigationCandidate[][] = [];
+  const ranking = {
+    pick: (candidates: MitigationCandidate[]) => candidates.slice(0, 3).map((candidate) => candidate.candidateId),
   };
   const planner: jest.Mocked<MitigationPlannerPort> = {
-    rankCandidates: jest.fn((
-      _shipment: ShipmentRecord,
-      _risk: CorridorRiskReport,
-      candidates: MitigationCandidate[],
-    ) => Promise.resolve({ rankedCandidateIds: candidates.slice(0, 3).map((candidate) => candidate.candidateId) })),
+    planWithTools: jest.fn(async (_shipment: ShipmentRecord, _risk: CorridorRiskReport, toolbox: PlannerToolbox) => {
+      await toolbox.runStandardDiscovery();
+      const candidates = toolbox.candidates();
+      seen.push(candidates);
+      return { rankedCandidateIds: ranking.pick(candidates) };
+    }),
   };
   const stream = { emit: jest.fn() } as unknown as StreamService;
   const config = { solver: { crossDockMaxDetourKm: 50 } } as AppConfig;
@@ -85,7 +93,7 @@ function fixture() {
   const service = new SolverService(
     config, calendar, planner, resourceDiscovery, routing, new PolicyVerifierService(), stream,
   );
-  return { service, shipment, riskReport, calendar, planner, stream, routing };
+  return { service, shipment, riskReport, calendar, planner, stream, routing, seen, ranking };
 }
 
 function configureTwoStopScenario(state: ReturnType<typeof fixture>): void {
@@ -129,7 +137,7 @@ describe('SolverService', () => {
       60,
       true,
     ]);
-    expect(planner.rankCandidates.mock.calls.length).toBe(1);
+    expect(planner.planWithTools.mock.calls.length).toBe(1);
     expect(options.length).toBeGreaterThan(0);
     expect(options.length).toBeLessThanOrEqual(3);
     expect(options.every((option) => option.verifierPassed)).toBe(true);
@@ -141,9 +149,9 @@ describe('SolverService', () => {
   it('resequences stops using measured travel times when every bay and delivery window is feasible', async () => {
     const state = fixture();
     configureTwoStopScenario(state);
-    state.planner.rankCandidates.mockImplementation((_shipment, _risk, candidates) => Promise.resolve({
-      rankedCandidateIds: [candidates.find((candidate) => candidate.strategyType === 'BAY_SHIFT_RESEQUENCE')?.candidateId ?? 'missing'],
-    }));
+    state.ranking.pick = (candidates) => [
+      candidates.find((candidate) => candidate.strategyType === 'BAY_SHIFT_RESEQUENCE')?.candidateId ?? 'missing',
+    ];
 
     const options = await state.service.generateMitigationOptions(state.shipment, state.riskReport);
 
@@ -168,7 +176,7 @@ describe('SolverService', () => {
 
     await state.service.generateMitigationOptions(state.shipment, state.riskReport);
 
-    const candidates = state.planner.rankCandidates.mock.calls[0]?.[2] ?? [];
+    const candidates = state.seen[0] ?? [];
     expect(candidates.some((candidate) => candidate.strategyType === 'BAY_SHIFT_RESEQUENCE')).toBe(false);
   });
 
@@ -179,7 +187,7 @@ describe('SolverService', () => {
 
     await state.service.generateMitigationOptions(state.shipment, state.riskReport);
 
-    const candidates = state.planner.rankCandidates.mock.calls[0]?.[2] ?? [];
+    const candidates = state.seen[0] ?? [];
     expect(candidates.some((candidate) => candidate.strategyType === 'BAY_SHIFT_RESEQUENCE')).toBe(false);
   });
 
@@ -191,24 +199,24 @@ describe('SolverService', () => {
 
     await state.service.generateMitigationOptions(state.shipment, state.riskReport);
 
-    const candidates = state.planner.rankCandidates.mock.calls[0]?.[2] ?? [];
+    const candidates = state.seen[0] ?? [];
     expect(candidates.some((candidate) => candidate.strategyType === 'BAY_SHIFT_RESEQUENCE')).toBe(false);
   });
 
   it('does not propose a bay shift when the cold-chain buffer is already exhausted', async () => {
-    const { service, shipment, riskReport, calendar, planner } = fixture();
+    const { service, shipment, riskReport, calendar, seen } = fixture();
     riskReport.projectedExcursionDeltaMins = shipment.coldChain.remainingExcursionMins;
 
     const options = await service.generateMitigationOptions(shipment, riskReport);
 
     expect(options).toEqual([]);
     expect(calendar.checkBayCapacity.mock.calls.length).toBe(0);
-    expect(planner.rankCandidates.mock.calls.length).toBe(0);
+    expect(seen[0]).toEqual([]);
   });
 
   it('rejects planner rankings that reference candidates it was not given', async () => {
     const { service, shipment, riskReport, planner } = fixture();
-    planner.rankCandidates.mockResolvedValue({ rankedCandidateIds: ['hallucinated-id'] });
+    planner.planWithTools.mockResolvedValue({ rankedCandidateIds: ['hallucinated-id'] });
 
     await expect(service.generateMitigationOptions(shipment, riskReport)).rejects.toThrow(
       'unknown or duplicate candidate IDs',
@@ -216,7 +224,7 @@ describe('SolverService', () => {
   });
 
   it('returns no options when the calendar reports every bay occupied', async () => {
-    const { service, shipment, riskReport, calendar, planner } = fixture();
+    const { service, shipment, riskReport, calendar, seen } = fixture();
     calendar.checkBayCapacity.mockResolvedValue([{
       hubId: 'BOLE',
       bayId: 'BAY-2',
@@ -228,6 +236,6 @@ describe('SolverService', () => {
     } satisfies BaySlot]);
 
     await expect(service.generateMitigationOptions(shipment, riskReport)).resolves.toEqual([]);
-    expect(planner.rankCandidates.mock.calls.length).toBe(0);
+    expect(seen[0]).toEqual([]);
   });
 });
