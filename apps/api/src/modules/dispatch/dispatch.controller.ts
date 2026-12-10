@@ -5,14 +5,18 @@ import {
   Get,
   Inject,
   NotFoundException,
+  ServiceUnavailableException,
   Param,
   Post,
   UseGuards,
 } from '@nestjs/common';
 import {
   ApproveMitigationRequestSchema,
+  SimulateDisruptionRequestSchema,
   VehiclePositionUpdateSchema,
   type ApproveMitigationRequestDto,
+  type SimulateDisruptionRequestDto,
+  type CorridorRiskReport,
   type DashboardKpiSummary,
   type PlanMitigationResponseDto,
   type ShipmentRecord,
@@ -150,6 +154,48 @@ export class DispatchController {
       'Verified options require dispatcher approval',
     );
     return { shipmentId, workflowState: current.workflowState, riskReport, options };
+  }
+
+  @Post(':id/simulate-disruption')
+  @UseGuards(ApiAuthGuard)
+  async simulateDisruption(@Param('id') shipmentId: string, @Body() body: SimulateDisruptionRequestDto): Promise<PlanMitigationResponseDto> {
+    const request = SimulateDisruptionRequestSchema.parse(body);
+    const shipment = await this.shipmentRepo.findById(shipmentId);
+    if (!shipment) throw new NotFoundException('Shipment ' + shipmentId + ' not found');
+    if (shipment.workflowState !== 'MONITORING') throw new ConflictException('Disruption simulation requires a shipment in MONITORING.');
+    if (request.scenario === 'SIMULATED_API_FAILURE') throw new ServiceUnavailableException('Simulated provider failure. No shipment changes were made.');
+    const baseRisk = await this.telemetryService.evaluateCorridorRisk(shipment);
+    const delayMins = request.delayMinutes ?? (request.scenario === 'CORRIDOR_FLASH_FLOOD' ? 75 : 45);
+    const riskReport: CorridorRiskReport = { ...baseRisk, projectedTotalDelayMins: baseRisk.projectedTotalDelayMins + delayMins, projectedExcursionDeltaMins: baseRisk.projectedExcursionDeltaMins + (shipment.coldChain.isColdChain ? delayMins : 0), overallRisk: delayMins >= 60 ? 'HIGH' : 'MEDIUM', requiresMitigation: true };
+    let outageStopId: string | undefined;
+    if (request.scenario === 'PRIMARY_REEFER_BAY_OUTAGE') {
+      const stop = shipment.stops.find((item) => ['PENDING', 'EN_ROUTE'].includes(item.status) && (request.affectedBayId ? item.assignedBayId === request.affectedBayId : Boolean(item.assignedBayId)));
+      if (!stop) throw new BadRequestException('Choose an assigned bay at a pending stop to simulate an outage.');
+      outageStopId = stop.stopId;
+    }
+    await this.fsmService.transitionState(shipmentId, 'RISK_EVALUATED', 'Dispatcher launched a disruption simulation', (latest) => {
+      if (latest.version !== shipment.version) throw new OptimisticLockConflictError('Shipment changed before disruption simulation', { expectedVersion: shipment.version, currentVersion: latest.version });
+      if (!outageStopId) return {};
+      return { stops: latest.stops.map((stop) => stop.stopId === outageStopId ? { ...stop, operationalConstraints: { blockedBays: [...(stop.operationalConstraints?.blockedBays ?? []), { bayId: request.affectedBayId ?? stop.assignedBayId! }] } } : stop) };
+    });
+    const planned = await this.fsmService.transitionState(shipmentId, 'MITIGATION_PLANNED', 'Generating plans for the simulated disruption');
+    let options;
+    try {
+      options = await this.solverService.generateMitigationOptions(planned, riskReport);
+    } catch (error) {
+      const latest = await this.shipmentRepo.findById(shipmentId);
+      if (latest?.workflowState === 'MITIGATION_PLANNED' && latest.version === planned.version) {
+        await this.fsmService.transitionState(shipmentId, 'MONITORING', 'Simulation planning failed; shipment returned to monitoring', () => ({ mitigationOptions: [] }));
+      }
+      throw error;
+    }
+    if (options.length === 0) {
+      const current = await this.fsmService.transitionState(shipmentId, 'MONITORING', 'No safe option is available for the simulated disruption', () => ({ mitigationOptions: [] }));
+      return { shipmentId, workflowState: current.workflowState, riskReport, options };
+    }
+    const verified = await this.fsmService.transitionState(shipmentId, 'VERIFIED', 'Simulated options passed policy verification', () => ({ mitigationOptions: options }));
+    const current = await this.fsmService.transitionState(shipmentId, 'AWAITING_APPROVAL', 'Simulated options are ready for dispatcher review');
+    return { shipmentId, workflowState: current.workflowState, riskReport, options: verified.mitigationOptions };
   }
 
   async approveMitigation(

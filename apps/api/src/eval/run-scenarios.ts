@@ -1,38 +1,32 @@
-import type { EvalScenario } from './scenario.types';
+import { registeredScenarios, evaluateScenario } from './scenario-definitions';
+import type { EvalScenarioResult } from './scenario.types';
 
-/**
- * 12-Scenario Deterministic Evaluation Harness (Section 3.4).
- * Populated during Phase 4 once Telemetry, Solver, PolicyVerifier, and Saga modules are implemented.
- */
-export const BENCHMARK_SCENARIO_IDS: readonly string[] = [
-  'SCENARIO_01_FLASH_FLOOD_OCCUPIED_REEFER_VACCINE',
-  'SCENARIO_02_ADAMA_MODJO_HEAT_EXCURSION_CROSS_DOCK',
-  'SCENARIO_03_BOLE_BAY_CONCURRENCY_COLLISION',
-  'SCENARIO_04_MULTI_STOP_RIPPLE_REORDER',
-  'SCENARIO_05_HOS_LIMIT_FLEET_RELAY_HANDOVER',
-  'SCENARIO_06_SAGA_PARTIAL_FAILURE_CALENDAR_ROLLBACK',
-  'SCENARIO_07_SAGA_IDEMPOTENCY_DUPLICATE_RETRY',
-  'SCENARIO_08_OPTIMISTIC_LOCK_CONCURRENT_CRON_VS_USER',
-  'SCENARIO_09_INBOUND_WEBHOOK_BAY_COMPRESSOR_OUTAGE',
-  'SCENARIO_10_MINOR_DELAY_UNDER_30M_AUTO_EXECUTION',
-  'SCENARIO_11_LOW_RISK_NO_LLM_TOKEN_SHORTCIRCUIT',
-  'SCENARIO_12_INVALID_LLM_PLAN_REJECTED_BY_VERIFIER',
-];
+export const BENCHMARK_SCENARIO_IDS = registeredScenarios.map((scenario) => scenario.scenarioId);
 
-const registeredScenarios: EvalScenario[] = [];
-
-function main(): void {
+async function main(): Promise<void> {
   const isDryRun = process.argv.includes('--dry-run');
-  console.log(
-    `[FleetPulse Eval Harness] Registered ${registeredScenarios.length}/${BENCHMARK_SCENARIO_IDS.length} scenarios (dryRun=${isDryRun})`,
-  );
-
-  if (!isDryRun && registeredScenarios.length < BENCHMARK_SCENARIO_IDS.length) {
-    console.error(
-      'Evaluation scenarios are not yet implemented. Run with --dry-run during architectural foundation phase.',
-    );
+  if (registeredScenarios.length !== 12 || new Set(BENCHMARK_SCENARIO_IDS).size !== 12) {
+    console.error('Evaluation registry must contain 12 unique scenarios.');
     process.exitCode = 1;
+    return;
   }
+  console.log('[FleetPulse Eval Harness] Registered ' + registeredScenarios.length + '/12 scenarios (dryRun=' + isDryRun + ')');
+  if (isDryRun) {
+    for (const scenario of registeredScenarios) console.log(scenario.scenarioId + ' — ' + scenario.title);
+    return;
+  }
+  const results: EvalScenarioResult[] = await Promise.all(registeredScenarios.map((scenario) => evaluateScenario(scenario)));
+  for (const result of results) {
+    console.log((result.passed ? 'PASS ' : 'FAIL ') + result.scenarioId + ' [' + result.actualTerminalState + ']');
+    for (const note of result.notes) console.log('  ' + note);
+  }
+  const passed = results.filter((result) => result.passed).length;
+  console.log('[FleetPulse Eval Harness] ' + passed + '/' + results.length + ' passed');
+  if (process.argv.includes('--json')) console.log(JSON.stringify({ total: results.length, passed, failed: results.length - passed, results }, null, 2));
+  if (passed !== results.length) process.exitCode = 1;
 }
 
-main();
+void main().catch((error: unknown) => {
+  console.error('Evaluation harness failed:', error instanceof Error ? error.message : 'unknown error');
+  process.exitCode = 1;
+});

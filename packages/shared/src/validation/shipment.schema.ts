@@ -80,6 +80,12 @@ export const ApproveMitigationRequestSchema = z.object({
   notes: z.string().max(500).optional(),
 });
 
+export const SimulateDisruptionRequestSchema = z.object({
+  scenario: z.enum(['CORRIDOR_FLASH_FLOOD', 'PRIMARY_REEFER_BAY_OUTAGE', 'SIMULATED_API_FAILURE']),
+  delayMinutes: z.number().int().min(1).max(600).optional(),
+  affectedBayId: z.string().min(1).optional(),
+});
+
 export const InboundResponseWebhookSchema = z.object({
   actionToken: z.string().min(16),
   senderEmail: z.string().email(),

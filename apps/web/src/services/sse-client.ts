@@ -4,6 +4,7 @@ import { getWebEnvConfig } from '../config/env';
 const STREAM_EVENT_TYPES: readonly StreamEventType[] = [
   'HEARTBEAT',
   'FSM_TRANSITION',
+  'VEHICLE_POSITION_UPDATED',
   'TELEMETRY_SCORED',
   'PLANNER_OPTIONS_DRAFTED',
   'POLICY_VERIFIER_RESULT',

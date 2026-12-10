@@ -24,6 +24,8 @@ export interface EvalScenario {
 export interface EvalScenarioResult {
   scenarioId: string;
   passed: boolean;
+  expectedTerminalState: WorkflowState;
+  actualTerminalState: WorkflowState;
   checks: {
     zeroBayDoubleBookings: boolean;
     thermalSafetyCompliance: boolean;

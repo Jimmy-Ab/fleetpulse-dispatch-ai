@@ -16,7 +16,8 @@ export class FirestoreRelayAssignmentAdapter implements RelayAssignmentPort {
     await firestore.runTransaction(async (transaction) => {
       const snapshot = await transaction.get(reference);
       if (!snapshot.exists) throw new ExternalIntegrationError('Relay vehicle is no longer in the fleet catalog');
-      const existingKey = snapshot.get('assignmentIdempotencyKey');
+      const data = snapshot.data() as Record<string, unknown>;
+      const existingKey = data['assignmentIdempotencyKey'];
       if (existingKey === idempotencyKey && snapshot.get('assignedShipmentId') === transfer.primaryShipmentId) return;
       if (snapshot.get('isAvailable') !== true) throw new ExternalIntegrationError('Relay vehicle is no longer available');
       transaction.update(reference, {
